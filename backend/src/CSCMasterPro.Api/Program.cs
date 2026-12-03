@@ -1,0 +1,128 @@
+using System.Text;
+using CSCMasterPro.Api.Endpoints;
+using CSCMasterPro.Domain.Entities;
+using CSCMasterPro.Infrastructure;
+using CSCMasterPro.Infrastructure.Customers;
+using CSCMasterPro.Infrastructure.Documents;
+using CSCMasterPro.Infrastructure.Rexl;
+using CSCMasterPro.Infrastructure.Security;
+using CSCMasterPro.Infrastructure.Services;
+using CSCMasterPro.Infrastructure.Settings;
+using CSCMasterPro.Infrastructure.Storage;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+
+var builder = WebApplication.CreateBuilder(args);
+builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: false);
+
+// The API runs on the shop PC; only this machine (app + extension) talks to it.
+builder.WebHost.UseUrls(builder.Configuration["Urls"] ?? "http://localhost:5080");
+
+// Enums travel as names ("AadhaarQr", "PanCard"), not numbers, so the app and the
+// extension do not depend on enum order.
+builder.Services.ConfigureHttpJsonOptions(o =>
+    o.SerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
+
+builder.Services.AddDbContext<CscDbContext>(options =>
+    options.UseNpgsql(builder.Configuration.GetConnectionString("Default")
+        ?? throw new InvalidOperationException("Missing ConnectionStrings:Default.")));
+
+// Storage and encryption keys: {Storage:Root}/documents and {Storage:Root}/keys.
+var storage = builder.Configuration.GetSection("Storage").Get<StorageOptions>() ?? new StorageOptions();
+storage.Root = Path.GetFullPath(storage.Root, builder.Environment.ContentRootPath);
+builder.Services.AddSingleton(storage);
+var dataProtection = builder.Services.AddDataProtection()
+    .SetApplicationName("CSCMasterPro")
+    .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(storage.Root, "keys")));
+if (OperatingSystem.IsWindows()) dataProtection.ProtectKeysWithDpapi(protectToLocalMachine: true);
+
+var ocrOptions = builder.Configuration.GetSection("Ocr").Get<OcrOptions>() ?? new OcrOptions();
+ocrOptions.TessdataPath = Path.GetFullPath(ocrOptions.TessdataPath, builder.Environment.ContentRootPath);
+builder.Services.AddSingleton(ocrOptions);
+builder.Services.AddSingleton<IOcrEngine, TesseractOcrEngine>();
+
+builder.Services.AddSingleton(_ => new AadhaarSecureQrDecoder(LoadUidaiCertificate(builder.Configuration)));
+builder.Services.AddSingleton<SecureStore>();
+builder.Services.AddSingleton<JwtTokenGenerator>();
+builder.Services.AddScoped<AuthService>();
+builder.Services.AddScoped<DocumentIntakeService>();
+builder.Services.AddScoped<CustomerService>();
+builder.Services.AddScoped<SettingsService>();
+builder.Services.AddScoped<ServiceContentService>();
+builder.Services.AddScoped<ServiceAvailabilityService>();
+builder.Services.AddSingleton<IRexlBridge, FakeRexlBridge>();
+builder.Services.AddHostedService<RetentionWorker>();
+
+var jwtKey = builder.Configuration["Jwt:Key"] ?? throw new InvalidOperationException("Jwt:Key is not configured.");
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(options => options.TokenValidationParameters = new TokenValidationParameters
+    {
+        ValidateIssuer = false,
+        ValidateAudience = false,
+        ValidateLifetime = true,
+        ValidateIssuerSigningKey = true,
+        IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
+        ClockSkew = TimeSpan.Zero,
+    });
+builder.Services.AddAuthorization();
+
+builder.Services.AddCors(o => o.AddDefaultPolicy(p => p
+    .SetIsOriginAllowed(origin =>
+        origin.StartsWith("chrome-extension://") ||
+        Uri.TryCreate(origin, UriKind.Absolute, out var uri) && uri.IsLoopback)
+    .AllowAnyHeader()
+    .AllowAnyMethod()));
+
+var app = builder.Build();
+
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<CscDbContext>();
+    await db.Database.MigrateAsync();
+
+    // Copy the starting question/document drafts into the tables (once per service).
+    await scope.ServiceProvider.GetRequiredService<ServiceContentService>().SeedAsync(CancellationToken.None);
+
+    // A brand new database gets one admin login; change its password after the first login.
+    if (!await db.Users.AnyAsync())
+    {
+        db.Users.Add(new User
+        {
+            Id = Guid.NewGuid(),
+            Name = "Admin",
+            Phone = builder.Configuration["SeedAdmin:Phone"] ?? "9999999999",
+            PasswordHash = PasswordHasher.Hash(builder.Configuration["SeedAdmin:Password"] ?? "Admin@123"),
+            Role = UserRole.Admin,
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+        await db.SaveChangesAsync();
+    }
+}
+
+app.UseCors();
+app.UseAuthentication();
+app.UseAuthorization();
+
+app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+app.MapAuthEndpoints();
+app.MapDocumentEndpoints();
+app.MapCustomerEndpoints();
+app.MapSettingsEndpoints();
+app.MapServiceEndpoints();
+
+app.Run();
+
+// UIDAI's public certificate for the secure QR signature (download from uidai.gov.in
+// and set Aadhaar:QrCertificatePath). Without it the QR is read but not verified.
+static System.Security.Cryptography.X509Certificates.X509Certificate2? LoadUidaiCertificate(IConfiguration config)
+{
+    var path = config["Aadhaar:QrCertificatePath"];
+    return string.IsNullOrEmpty(path) || !File.Exists(path)
+        ? null
+        : System.Security.Cryptography.X509Certificates.X509CertificateLoader.LoadCertificateFromFile(path);
+}
+
+public partial class Program;

@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CSCMasterPro.Api/CSCMasterPro.Api.csproj" />
+    <Project Path="src/CSCMasterPro.Domain/CSCMasterPro.Domain.csproj" />
+    <Project Path="src/CSCMasterPro.Infrastructure/CSCMasterPro.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CSCMasterPro.Tests/CSCMasterPro.Tests.csproj" />
+  </Folder>
+</Solution>

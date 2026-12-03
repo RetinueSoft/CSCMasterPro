@@ -1,0 +1,9 @@
+bin/
+obj/
+*.user
+.vs/
+appsettings.Local.json
+data/
+uploads/
+*.log
+tessdata/

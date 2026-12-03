@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <style>
+    body { font: 13px system-ui, sans-serif; width: 300px; margin: 12px; color: #0f172a; }
+    .status { padding: 6px 8px; border-radius: 6px; background: #f1f5f9; margin-bottom: 10px; }
+    .ok { background: #dcfce7; } .bad { background: #fee2e2; }
+    button { width: 100%; padding: 8px; border: 0; border-radius: 6px; background: #2563eb; color: #fff; cursor: pointer; }
+    button:disabled { background: #94a3b8; cursor: default; }
+    #result { margin-top: 10px; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <div id="status" class="status">Checking CSCMasterPro...</div>
+  <button id="fill" disabled>Fill this page</button>
+  <div id="result"></div>
+  <script src="fill.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
