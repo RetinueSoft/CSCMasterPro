@@ -32,6 +32,9 @@ public class ServiceDocumentRow
     public string? Note { get; set; }
     public string Whose { get; set; } = "applicant";   // DocumentOwners key
     public bool Optional { get; set; }
+
+    /// Both sides are needed (e.g. Aadhaar, smart ration card): two upload slots.
+    public bool FrontAndBack { get; set; }
     public string? WhenQuestionKey { get; set; }
     public List<string> WhenAnswers { get; set; } = [];
     public int SortOrder { get; set; }

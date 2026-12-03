@@ -279,11 +279,14 @@ class ServiceQuestion {
 
 class DocumentRequirement {
   DocumentRequirement(this.key, this.name, this.note, this.optional, this.whenQuestion, this.whose, this.whoseLabel,
-      [this.whenAnswers = const []]);
+      [this.whenAnswers = const [], this.frontAndBack = false]);
   factory DocumentRequirement.fromJson(Map<String, dynamic> j) => DocumentRequirement(j['key'], j['name'], j['note'],
       j['optional'] ?? false, j['whenQuestion'], j['whose'] ?? 'applicant', j['whoseLabel'] ?? 'Applicant',
-      [for (final a in (j['whenAnswers'] as List?) ?? const []) a as String]);
+      [for (final a in (j['whenAnswers'] as List?) ?? const []) a as String], j['frontAndBack'] ?? false);
   final List<String> whenAnswers;
+
+  /// Both sides are needed (two upload slots).
+  final bool frontAndBack;
   final String key;
   final String name;
   final String? note;

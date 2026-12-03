@@ -73,7 +73,7 @@ public static class ServiceContentRules
             else answers = [];
 
             ds.Add(new DocumentRequirement(key, name, string.IsNullOrWhiteSpace(d.Note) ? null : d.Note.Trim(),
-                d.Optional, when, when is null ? null : answers, whose));
+                d.Optional, when, when is null ? null : answers, whose, d.FrontAndBack));
         }
 
         for (var i = 0; i < qs.Count; i++)

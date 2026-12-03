@@ -33,7 +33,8 @@ class _Question {
 }
 
 class _Document {
-  _Document(this.key, String name, String? note, this.whose, this.optional, this.when, this.whenAnswers)
+  _Document(this.key, String name, String? note, this.whose, this.optional, this.when, this.whenAnswers,
+      [this.frontAndBack = false])
       : name = TextEditingController(text: name),
         note = TextEditingController(text: note ?? '');
   final String key; // '' for a new document: the server makes it
@@ -41,6 +42,7 @@ class _Document {
   final TextEditingController note;
   String whose;
   bool optional;
+  bool frontAndBack; // both sides needed: two upload slots
   _Question? when; // null = always needed
   Set<_Option> whenAnswers;
 }
@@ -74,7 +76,7 @@ class _ServiceContentEditorState extends ConsumerState<ServiceContentEditor> {
         final when = questions.where((q) => q.key == d['whenQuestion']).firstOrNull;
         final answers = {for (final a in (d['whenAnswers'] as List?) ?? const []) a as String};
         documents.add(_Document(d['key'], d['name'], d['note'], d['whose'], d['optional'] ?? false, when,
-            {...?when?.options.where((o) => answers.contains(o.value))}));
+            {...?when?.options.where((o) => answers.contains(o.value))}, d['frontAndBack'] ?? false));
       }
       setState(() {
         _title = '${j['code']}  ${j['name']}';
@@ -140,6 +142,7 @@ class _ServiceContentEditorState extends ConsumerState<ServiceContentEditor> {
             'note': d.note.text,
             'whose': d.whose,
             'optional': d.optional,
+            'frontAndBack': d.frontAndBack,
             'whenQuestion': d.when?.key,
             'whenAnswers': [for (final o in d.whenAnswers) o.value],
           },
@@ -390,6 +393,16 @@ class _ServiceContentEditorState extends ConsumerState<ServiceContentEditor> {
               selected: d.optional,
               onSelected: (v) {
                 d.optional = v;
+                _changed();
+              },
+            ),
+            FilterChip(
+              avatar: const Icon(Icons.flip, size: 16),
+              label: const Text('Front & back'),
+              tooltip: 'Both sides are needed: the upload gets a Front and a Back slot',
+              selected: d.frontAndBack,
+              onSelected: (v) {
+                d.frontAndBack = v;
                 _changed();
               },
             ),

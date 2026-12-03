@@ -32,7 +32,8 @@ public record DocumentRequirement(
     bool Optional = false,
     string? WhenQuestion = null,
     IReadOnlyList<string>? WhenAnswers = null,
-    string Whose = DocumentOwners.Applicant)
+    string Whose = DocumentOwners.Applicant,
+    bool FrontAndBack = false)   // both sides needed: two upload slots
 {
     public string WhoseLabel => DocumentOwners.Label(Whose);
 }

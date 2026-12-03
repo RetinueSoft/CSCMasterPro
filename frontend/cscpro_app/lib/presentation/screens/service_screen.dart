@@ -144,7 +144,10 @@ class _ServiceScreenState extends ConsumerState<ServiceScreen> {
                   leading: Icon(d.optional ? Icons.description_outlined : Icons.description,
                       color: d.optional ? Colors.grey : theme.colorScheme.primary),
                   title: Text(d.name + (d.optional ? '  (if available)' : '')),
-                  subtitle: d.note == null ? null : Text(d.note!),
+                  subtitle: d.note == null && !d.frontAndBack
+                      ? null
+                      : Text([if (d.frontAndBack) 'Front and back', if (d.note != null) d.note!].join('  ·  ')),
+                  trailing: d.frontAndBack ? const Tooltip(message: 'Both sides needed', child: Icon(Icons.flip)) : null,
                 ),
             ],
             if (!allAnswered)

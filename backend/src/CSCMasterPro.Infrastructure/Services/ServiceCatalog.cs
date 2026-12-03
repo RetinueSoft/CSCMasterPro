@@ -29,8 +29,8 @@ public static class ServiceCatalog
     private static readonly IReadOnlyList<AnswerOption> YesNo = [new("yes", "Yes"), new("no", "No")];
 
     // Documents used by many services (the applicant's unless stated).
-    private static DocumentRequirement Aadhaar => new("aadhaar", "Aadhaar card", "Front and back, or e-Aadhaar");
-    private static DocumentRequirement RationCard => new("ration_card", "Family / ration card (smart card)", Whose: O.Family);
+    private static DocumentRequirement Aadhaar => new("aadhaar", "Aadhaar card", "Or the e-Aadhaar print", FrontAndBack: true);
+    private static DocumentRequirement RationCard => new("ration_card", "Family / ration card (smart card)", Whose: O.Family, FrontAndBack: true);
     private static DocumentRequirement Photo => new("photo", "Photo", "Passport size, recent");
     private static DocumentRequirement Signature => new("signature", "Signature", "On white paper");
     private static DocumentRequirement SelfDeclaration(string what, string whose = O.Applicant) =>
@@ -88,7 +88,8 @@ public static class ServiceCatalog
             [
                 Aadhaar,
                 new("ration_card", "Family / ration card (smart card)",
-                    "Family details, including the child the certificate is for, are taken from this", Whose: O.Family),
+                    "Family details, including the child the certificate is for, are taken from this", Whose: O.Family,
+                    FrontAndBack: true),
                 Photo,
                 new("salary_certificate", "Salary certificate / Form 16", "Latest, from the employer",
                     WhenQuestion: "occupation", WhenAnswers: ["salaried"]),

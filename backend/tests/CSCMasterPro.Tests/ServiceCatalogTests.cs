@@ -176,3 +176,30 @@ public class ServiceAvailabilityTests : IDisposable
         Assert.Equal(ResultStatus.NotFound, (await s.SetActiveAsync("NOPE", true, _host.UserId, default)).Status);
     }
 }
+
+public class FrontAndBackTests : IDisposable
+{
+    private readonly TestHost _host = new();
+    public void Dispose() => _host.Dispose();
+
+    [Fact]
+    public async Task Front_and_back_is_seeded_for_two_sided_cards_and_saved_by_the_editor()
+    {
+        await using var db = _host.NewDb();
+        var content = new ServiceContentService(db);
+        await content.SeedAsync(default);
+
+        var (_, docs) = await content.LoadAsync("REV-103", default);
+        Assert.True(docs.Single(d => d.Key == "aadhaar").FrontAndBack);
+        Assert.True(docs.Single(d => d.Key == "ration_card").FrontAndBack);
+        Assert.False(docs.Single(d => d.Key == "photo").FrontAndBack);
+
+        var edited = docs.Select(d => d.Key == "photo" ? d with { FrontAndBack = true } : d with { FrontAndBack = false }).ToList();
+        var (questions, _) = await content.LoadAsync("REV-103", default);
+        Assert.Equal(ResultStatus.Success,
+            (await content.SaveAsync("REV-103", new ServiceContentSaveRequest(false, questions, edited), _host.UserId, default)).Status);
+
+        var (_, after) = await content.LoadAsync("REV-103", default);
+        Assert.Equal(["photo"], after.Where(d => d.FrontAndBack).Select(d => d.Key).ToArray());
+    }
+}
