@@ -52,6 +52,9 @@ public static class ServiceContentRules
             var whose = string.IsNullOrWhiteSpace(d.Whose) ? DocumentOwners.Applicant : d.Whose;
             if (!DocumentOwners.Labels.ContainsKey(whose)) errors[$"documents.{i}"] = "Pick whose document it is.";
 
+            var stage = string.IsNullOrWhiteSpace(d.Stage) ? DocumentStages.Start : d.Stage;
+            if (!DocumentStages.Labels.ContainsKey(stage)) errors[$"documents.{i}"] = "Pick when the document is uploaded.";
+
             var key = Unique(string.IsNullOrWhiteSpace(d.Key) ? Slug(whose == DocumentOwners.Applicant ? name : $"{whose} {name}") : d.Key.Trim(), dKeys);
 
             string? when = string.IsNullOrWhiteSpace(d.WhenQuestion) ? null : d.WhenQuestion.Trim();
@@ -73,7 +76,7 @@ public static class ServiceContentRules
             else answers = [];
 
             ds.Add(new DocumentRequirement(key, name, string.IsNullOrWhiteSpace(d.Note) ? null : d.Note.Trim(),
-                d.Optional, when, when is null ? null : answers, whose, d.FrontAndBack));
+                d.Optional, when, when is null ? null : answers, whose, d.FrontAndBack, stage));
         }
 
         for (var i = 0; i < qs.Count; i++)

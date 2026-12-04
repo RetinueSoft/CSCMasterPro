@@ -28,6 +28,11 @@ class _ServicesScreenState extends ConsumerState<ServicesScreen> {
         title: const Text('Services'),
         actions: [
           TextButton.icon(
+            onPressed: () => context.push('/applications'),
+            icon: const Icon(Icons.assignment_outlined),
+            label: const Text('Applications'),
+          ),
+          TextButton.icon(
             onPressed: () => context.push('/customers'),
             icon: const Icon(Icons.people_outline),
             label: const Text('Customers'),

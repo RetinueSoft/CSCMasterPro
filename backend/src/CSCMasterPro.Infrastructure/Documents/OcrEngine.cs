@@ -7,7 +7,9 @@ public record OcrResult(string Text, float Confidence);
 public interface IOcrEngine
 {
     /// Null when OCR is not set up on this PC (see <see cref="SetupProblem"/>).
-    OcrResult? Read(byte[] png);
+    /// singleColumn: read the page as one column (better when a QR code or photo sits
+    /// beside the text and confuses the automatic layout).
+    OcrResult? Read(byte[] png, bool singleColumn = false);
     string? SetupProblem { get; }
 }
 
@@ -32,22 +34,25 @@ public sealed class TesseractOcrEngine(OcrOptions options) : IOcrEngine, IDispos
         get { lock (_lock) { EnsureEngine(); return _setupProblem; } }
     }
 
-    public OcrResult? Read(byte[] png)
+    public OcrResult? Read(byte[] png, bool singleColumn = false)
     {
         lock (_lock)
         {
             EnsureEngine();
             if (_engine is null) return null;
             using var pix = Pix.LoadFromMemory(png);
-            using var page = _engine.Process(pix, PageSegMode.Auto);
+            using var page = _engine.Process(pix, singleColumn ? PageSegMode.SingleColumn : PageSegMode.Auto);
             return new OcrResult(page.GetText() ?? "", page.GetMeanConfidence());
         }
     }
 
     private void EnsureEngine()
     {
-        if (_initialised) return;
+        // Missing language files are checked again on the next read, so downloading them
+        // (tools/get-tessdata.ps1) works without restarting the API.
+        if (_initialised && (_engine is not null || _setupProblem?.StartsWith("OCR is not set up") != true)) return;
         _initialised = true;
+        _setupProblem = null;
         var path = Path.GetFullPath(options.TessdataPath);
         var missing = options.Languages.Split('+')
             .Where(lang => !File.Exists(Path.Combine(path, $"{lang}.traineddata"))).ToList();

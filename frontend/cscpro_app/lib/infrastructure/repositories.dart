@@ -136,3 +136,106 @@ class ServiceRepository {
       (d) => d.post('/api/services/$key/requirements', data: {'answers': answers}),
       (data) => RequirementsResult.fromJson(data));
 }
+
+class ApplicationRepository {
+  ApplicationRepository(this._api);
+  final ApiClient _api;
+
+  Future<List<ApplicationListItem>> list() => _api.call(
+      (d) => d.get('/api/applications'), (data) => [for (final a in data) ApplicationListItem.fromJson(a)]);
+
+  Future<Application> create(String serviceKey, Map<String, String> answers) => _api.call(
+      (d) => d.post('/api/applications', data: {'serviceKey': serviceKey, 'answers': answers}),
+      (data) => Application.fromJson(data));
+
+  Future<Application> get(String id) =>
+      _api.call((d) => d.get('/api/applications/$id'), (data) => Application.fromJson(data));
+
+  Future<Application> upload(String id, UploadSlot slot, String fileName, Uint8List bytes) => _api.call(
+      (d) => d.post('/api/applications/$id/documents/${slot.documentKey}/${slot.side}',
+          data: FormData.fromMap({'file': MultipartFile.fromBytes(bytes, filename: fileName)})),
+      (data) => Application.fromJson(data));
+
+  Future<Application> remove(String id, UploadSlot slot) => _api.call(
+      (d) => d.delete('/api/applications/$id/documents/${slot.documentKey}/${slot.side}'),
+      (data) => Application.fromJson(data));
+
+  /// The operator's corrections to what was read from one upload (empty value = remove).
+  /// [aadhaarNumber]: for Aadhaar uploads, the full number typed (null = unchanged).
+  Future<Application> correctFields(String id, String uploadId, Map<String, String> fields, {String? aadhaarNumber}) =>
+      _api.call(
+          (d) => d.put('/api/applications/$id/files/$uploadId/fields', data: {
+                'fields': [for (final e in fields.entries) {'key': e.key, 'value': e.value}],
+                'aadhaarNumber': aadhaarNumber,
+              }),
+          (data) => Application.fromJson(data));
+
+  /// Read one upload again, turned as shown (quarter turns clockwise); stored upright.
+  Future<Application> reread(String id, String uploadId, int quarterTurns) => _api.call(
+      (d) => d.post('/api/applications/$id/files/$uploadId/reread', data: {'quarterTurns': quarterTurns}),
+      (data) => Application.fromJson(data));
+
+  /// Shows the full Aadhaar of one upload once (reason required; logged).
+  Future<String> revealUploadAadhaar(String id, String uploadId, String reason) => _api.call(
+      (d) => d.post('/api/applications/$id/files/$uploadId/aadhaar/reveal', data: {'reason': reason}),
+      (data) => data['aadhaarNumber'] as String);
+
+  /// CAN step: search by Aadhaar (empty = the number read from the uploaded Aadhaar).
+  Future<CanSearchResult> searchCan(String id, String? aadhaar) => _api.call(
+      (d) => d.post('/api/applications/$id/can/search', data: {'aadhaar': aadhaar}),
+      (data) => CanSearchResult.fromJson(data));
+
+  Future<RobotStatus> selectCan(String id, int index) => _api.call(
+      (d) => d.post('/api/applications/$id/can/select', data: {'index': index}), (data) => RobotStatus.fromJson(data));
+
+  Future<RobotStatus> registerCan(String id) =>
+      _api.call((d) => d.post('/api/applications/$id/can/register'), (data) => RobotStatus.fromJson(data));
+
+  Future<Uint8List> file(String id, String uploadId) => _api.call(
+      (d) => d.get('/api/applications/$id/files/$uploadId', options: Options(responseType: ResponseType.bytes)),
+      (data) => Uint8List.fromList(data as List<int>));
+}
+
+class PortalRepository {
+  PortalRepository(this._api);
+  final ApiClient _api;
+
+  /// Opens the portal login in a browser window on the shop PC; the operator types the CAPTCHA.
+  Future<RobotStatus> login(String portalKey) =>
+      _api.call((d) => d.post('/api/portals/$portalKey/login'), (data) => RobotStatus.fromJson(data));
+
+  Future<RobotStatus> session(String portalKey) =>
+      _api.call((d) => d.get('/api/portals/$portalKey/session'), (data) => RobotStatus.fromJson(data));
+
+  /// The CAPTCHA picture from the hidden browser.
+  Future<Uint8List> captcha(String portalKey) => _api.call(
+      (d) => d.get('/api/portals/$portalKey/captcha', options: Options(responseType: ResponseType.bytes)),
+      (data) => Uint8List.fromList(data as List<int>));
+
+  /// What the operator read from the picture; the robot puts it in and presses Login.
+  Future<RobotStatus> submitCaptcha(String portalKey, String text) => _api.call(
+      (d) => d.post('/api/portals/$portalKey/captcha', data: {'text': text}), (data) => RobotStatus.fromJson(data));
+
+  Future<RobotStatus> newCaptcha(String portalKey) =>
+      _api.call((d) => d.post('/api/portals/$portalKey/captcha/new'), (data) => RobotStatus.fromJson(data));
+
+  /// A picture of what the hidden browser shows now.
+  Future<Uint8List> screen(String portalKey) => _api.call(
+      (d) => d.get('/api/portals/$portalKey/screen', options: Options(responseType: ResponseType.bytes)),
+      (data) => Uint8List.fromList(data as List<int>));
+
+  /// Robot browser: hidden (default) or a visible window for testing. Used from the next login.
+  Future<bool> robotHidden() => _api.call((d) => d.get('/api/portals/robot-mode'), (data) => data['hidden'] as bool);
+
+  Future<bool> setRobotHidden(bool hidden) => _api.call(
+      (d) => d.put('/api/portals/robot-mode', data: {'hidden': hidden}), (data) => data['hidden'] as bool);
+
+  /// After login: open this service's (blank) form on the portal.
+  Future<RobotStatus> openService(String portalKey, String serviceKey) => _api.call(
+      (d) => d.post('/api/portals/$portalKey/open-service', data: {'serviceKey': serviceKey}),
+      (data) => RobotStatus.fromJson(data));
+
+  /// Reopen the robot's page in a visible window on the PC.
+  Future<RobotStatus> show(String portalKey) =>
+      _api.call((d) => d.post('/api/portals/$portalKey/show'), (data) => RobotStatus.fromJson(data));
+}

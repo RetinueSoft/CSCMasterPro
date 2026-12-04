@@ -14,6 +14,8 @@ public class Customer
     /// <see cref="AadhaarEncrypted"/>; reading it is logged.
     public string? AadhaarMasked { get; set; }
     public byte[]? AadhaarEncrypted { get; set; }
+    /// Keyed one-way code of the full number, to search by Aadhaar without decrypting.
+    public string? AadhaarHash { get; set; }
 
     public string? RexlPartyId { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
@@ -57,6 +59,7 @@ public class CustomerDocument
     public string StoredFileName { get; set; } = "";
     public string? DocumentNumberMasked { get; set; }
     public byte[]? DocumentNumberEncrypted { get; set; }  // full Aadhaar no. read from this document, if any
+    public string? AadhaarHash { get; set; }              // keyed one-way code, for search
     public DateTimeOffset UploadedAt { get; set; }
     public Guid UploadedBy { get; set; }
     public DateTimeOffset? DeleteAfter { get; set; }

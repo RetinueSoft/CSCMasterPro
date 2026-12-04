@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../application/providers.dart';
+import 'screens/application_screen.dart';
+import 'screens/applications_screen.dart';
 import 'screens/customer_screen.dart';
 import 'screens/customers_screen.dart';
 import 'screens/login_screen.dart';
@@ -20,16 +22,25 @@ final _routerProvider = Provider<GoRouter>((ref) {
     refreshListenable: refresh,
     redirect: (context, state) {
       final session = ref.read(sessionProvider);
-      if (session.restoring) return null;
       final atLogin = state.matchedLocation == '/login';
-      if (!session.loggedIn) return atLogin ? null : '/login';
-      return atLogin ? '/services' : null;
+      // Not logged in: go to login, remembering the page that was asked for.
+      if (!session.loggedIn) {
+        return atLogin ? null : '/login?from=${Uri.encodeComponent(state.uri.toString())}';
+      }
+      // Just logged in: back to that page (only paths inside this app).
+      if (atLogin) {
+        final from = state.uri.queryParameters['from'];
+        return from != null && from.startsWith('/') && !from.startsWith('//') ? from : '/services';
+      }
+      return null;
     },
     routes: [
       GoRoute(path: '/login', builder: (_, _) => const LoginScreen()),
       GoRoute(path: '/services', builder: (_, _) => const ServicesScreen()),
       GoRoute(path: '/services/:key', builder: (_, s) => ServiceScreen(serviceKey: s.pathParameters['key']!)),
       GoRoute(path: '/customers', builder: (_, _) => const CustomersScreen()),
+      GoRoute(path: '/applications', builder: (_, _) => const ApplicationsScreen()),
+      GoRoute(path: '/applications/:id', builder: (_, s) => ApplicationScreen(id: s.pathParameters['id']!)),
       GoRoute(path: '/settings', builder: (_, _) => const SettingsScreen()),
       GoRoute(
         path: '/settings/services/:key',
@@ -53,10 +64,6 @@ class CscProApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final session = ref.watch(sessionProvider);
-    if (session.restoring) {
-      return const MaterialApp(home: Scaffold(body: Center(child: CircularProgressIndicator())));
-    }
     return MaterialApp.router(
       title: 'CSCMasterPro',
       debugShowCheckedModeBanner: false,

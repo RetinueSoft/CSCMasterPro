@@ -1,0 +1,240 @@
+using CSCMasterPro.Domain.Common;
+using CSCMasterPro.Domain.Dtos;
+using CSCMasterPro.Domain.Entities;
+using CSCMasterPro.Infrastructure;
+using CSCMasterPro.Infrastructure.Applications;
+using CSCMasterPro.Infrastructure.Documents;
+using CSCMasterPro.Infrastructure.Services;
+using Microsoft.EntityFrameworkCore;
+using SkiaSharp;
+
+namespace CSCMasterPro.Tests;
+
+public class ApplicationTests : IDisposable
+{
+    private readonly TestHost _host = new();
+    public void Dispose() => _host.Dispose();
+
+    private async Task<(CscDbContext Db, ApplicationService Apps)> Setup(string? ocrText = null)
+    {
+        var db = _host.NewDb();
+        var content = new ServiceContentService(db);
+        await content.SeedAsync(default);
+        var services = new ServiceAvailabilityService(db, content);
+        await services.SetActiveAsync("REV-103", true, _host.UserId, default);
+        var intake = new DocumentIntakeService(db, _host.Store, new FakeOcr(ocrText), new AadhaarSecureQrDecoder(), _host.Storage);
+        return (db, new ApplicationService(db, services, intake, _host.Store, _host.Storage));
+    }
+
+    private static byte[] Png()
+    {
+        using var bmp = new SKBitmap(200, 120);
+        using (var c = new SKCanvas(bmp)) c.Clear(SKColors.White);
+        using var img = SKImage.FromBitmap(bmp);
+        return img.Encode(SKEncodedImageFormat.Png, 100).ToArray();
+    }
+
+    private static readonly Dictionary<string, string> Salaried = new() { ["occupation"] = "salaried" };
+
+    [Fact]
+    public async Task Slots_follow_answers_and_front_and_back()
+    {
+        var (db, apps) = await Setup();
+        await using var _ = db;
+
+        var created = await apps.CreateAsync(new CreateApplicationRequest("REV-103", Salaried), _host.UserId, default);
+
+        Assert.Equal(ResultStatus.Success, created.Status);
+        var a = created.Value!;
+        Assert.Equal(JobStatus.Draft, a.Status);
+        // Aadhaar and ration card are two-sided: Front + Back slots each.
+        Assert.Equal([DocumentSide.Front, DocumentSide.Back], a.Slots.Where(s => s.DocumentKey == "aadhaar").Select(s => s.Side));
+        Assert.Equal([DocumentSide.Front, DocumentSide.Back], a.Slots.Where(s => s.DocumentKey == "ration_card").Select(s => s.Side));
+        Assert.Contains(a.Slots, s => s.DocumentKey == "salary_certificate" && s.Side == DocumentSide.Single);
+        Assert.DoesNotContain(a.Slots, s => s.DocumentKey == "land_records");
+        Assert.Equal(0, a.RequiredUploaded);
+    }
+
+    [Fact]
+    public async Task Questions_must_be_answered_and_service_must_be_active()
+    {
+        var (db, apps) = await Setup();
+        await using var _ = db;
+        var unanswered = await apps.CreateAsync(new CreateApplicationRequest("REV-103", new Dictionary<string, string>()), _host.UserId, default);
+        Assert.Equal(ResultStatus.ValidationFailed, unanswered.Status);
+        Assert.Contains("occupation", unanswered.FieldErrors!.Keys);
+
+        var inactive = await apps.CreateAsync(new CreateApplicationRequest("REV-101", new Dictionary<string, string>()), _host.UserId, default);
+        Assert.Equal(ResultStatus.NotFound, inactive.Status);
+    }
+
+    [Fact]
+    public async Task Uploading_every_required_slot_makes_documents_ready_and_replace_removes_old_file()
+    {
+        var (db, apps) = await Setup(ocrText: "nothing useful");
+        await using var _ = db;
+        var a = (await apps.CreateAsync(new CreateApplicationRequest("REV-103", Salaried), _host.UserId, default)).Value!;
+
+        foreach (var slot in a.Slots.Where(s => !s.Optional))
+        {
+            var r = slot.DocumentKey == "salary_certificate"
+                ? await apps.UploadAsync(a.Id, slot.DocumentKey, slot.Side, [0x25, 0x50, 0x44, 0x46], "salary.pdf", "application/pdf", _host.UserId, default)
+                : await apps.UploadAsync(a.Id, slot.DocumentKey, slot.Side, Png(), $"{slot.DocumentKey}-{slot.Side}.png", "image/png", _host.UserId, default);
+            Assert.Equal(ResultStatus.Success, r.Status);
+        }
+
+        var done = (await apps.GetAsync(a.Id, default)).Value!;
+        Assert.Equal(JobStatus.DocumentsReady, done.Status);
+        Assert.Equal(done.RequiredSlots, done.RequiredUploaded);
+        Assert.Contains(done.Slots.Single(s => s.DocumentKey == "salary_certificate").Upload!.Warnings, w => w.Contains("PDF stored"));
+        // Photo is stored without reading: no "could not tell which card" warning.
+        Assert.Empty(done.Slots.Single(s => s.DocumentKey == "photo").Upload!.Warnings);
+        // Attached files are kept for the retention period, not the 1-day unsaved limit.
+        Assert.All(await db.CustomerDocuments.ToListAsync(), d => Assert.True(d.DeleteAfter > DateTimeOffset.UtcNow.AddDays(80)));
+
+        // Replacing a file deletes the old one; removing a required file goes back to Draft.
+        var filesBefore = Directory.GetFiles(Path.Combine(_host.Root, "documents")).Length;
+        await apps.UploadAsync(a.Id, "photo", DocumentSide.Single, Png(), "new.png", "image/png", _host.UserId, default);
+        Assert.Equal(filesBefore, Directory.GetFiles(Path.Combine(_host.Root, "documents")).Length);
+
+        var removed = await apps.RemoveAsync(a.Id, "photo", DocumentSide.Single, default);
+        Assert.Equal(JobStatus.Draft, removed.Value!.Status);
+        Assert.Equal(filesBefore - 1, Directory.GetFiles(Path.Combine(_host.Root, "documents")).Length);
+    }
+
+    [Fact]
+    public async Task Upload_into_a_slot_the_application_does_not_have_is_refused()
+    {
+        var (db, apps) = await Setup();
+        await using var _ = db;
+        var a = (await apps.CreateAsync(new CreateApplicationRequest("REV-103", Salaried), _host.UserId, default)).Value!;
+        var r = await apps.UploadAsync(a.Id, "land_records", DocumentSide.Single, Png(), "x.png", "image/png", _host.UserId, default);
+        Assert.Equal(ResultStatus.ValidationFailed, r.Status);
+        var side = await apps.UploadAsync(a.Id, "aadhaar", DocumentSide.Single, Png(), "x.png", "image/png", _host.UserId, default);
+        Assert.Equal(ResultStatus.ValidationFailed, side.Status);
+    }
+}
+
+public class DocumentStageTests : IDisposable
+{
+    private readonly TestHost _host = new();
+    public void Dispose() => _host.Dispose();
+
+    [Fact]
+    public async Task Self_declaration_is_asked_before_payment_not_at_the_start()
+    {
+        await using var db = _host.NewDb();
+        var content = new ServiceContentService(db);
+        await content.SeedAsync(default);
+        var services = new ServiceAvailabilityService(db, content);
+        await services.SetActiveAsync("REV-103", true, _host.UserId, default);
+        var intake = new DocumentIntakeService(db, _host.Store, new FakeOcr(null), new AadhaarSecureQrDecoder(), _host.Storage);
+        var apps = new ApplicationService(db, services, intake, _host.Store, _host.Storage);
+
+        var a = (await apps.CreateAsync(new CreateApplicationRequest("REV-103", new Dictionary<string, string> { ["occupation"] = "salaried" }),
+            _host.UserId, default)).Value!;
+
+        var declaration = a.Slots.Single(s => s.DocumentKey == "self_declaration");
+        Assert.Equal(DocumentStages.BeforePayment, declaration.Stage);
+        Assert.Equal(6, a.RequiredSlots);   // Aadhaar F/B, photo, salary certificate, ration card F/B
+
+        // Uploading everything except the declaration is enough to be ready for filling.
+        foreach (var slot in a.Slots.Where(s => !s.Optional && s.Stage == DocumentStages.Start))
+            await apps.UploadAsync(a.Id, slot.DocumentKey, slot.Side, [0x25, 0x50, 0x44, 0x46], "x.pdf", "application/pdf", _host.UserId, default);
+        Assert.Equal(JobStatus.DocumentsReady, (await apps.GetAsync(a.Id, default)).Value!.Status);
+    }
+}
+
+public class UploadCorrectionTests : IDisposable
+{
+    private readonly TestHost _host = new();
+    public void Dispose() => _host.Dispose();
+
+    [Fact]
+    public async Task Operator_corrections_replace_read_values_and_ocr_text_is_kept()
+    {
+        await using var db = _host.NewDb();
+        var content = new ServiceContentService(db);
+        await content.SeedAsync(default);
+        var services = new ServiceAvailabilityService(db, content);
+        await services.SetActiveAsync("REV-103", true, _host.UserId, default);
+        var ocrText = "INCOME TAX DEPARTMENT GOVT. OF INDIA\nABCPK1234F\nName\nRAJA KUMAR\nFather's Name\nMURUGAN\n15/08/1992";
+        var intake = new DocumentIntakeService(db, _host.Store, new FakeOcr(ocrText), new AadhaarSecureQrDecoder(), _host.Storage);
+        var apps = new ApplicationService(db, services, intake, _host.Store, _host.Storage);
+        var a = (await apps.CreateAsync(new CreateApplicationRequest("REV-103", new Dictionary<string, string> { ["occupation"] = "salaried" }),
+            _host.UserId, default)).Value!;
+
+        using var bmp = new SKBitmap(200, 120);
+        using (var c = new SKCanvas(bmp)) c.Clear(SKColors.White);
+        var png = SKImage.FromBitmap(bmp).Encode(SKEncodedImageFormat.Png, 100).ToArray();
+        var up = (await apps.UploadAsync(a.Id, "salary_certificate", DocumentSide.Single, png, "pan.png", "image/png", _host.UserId, default))
+            .Value!.Slots.Single(s => s.DocumentKey == "salary_certificate").Upload!;
+
+        Assert.Contains("ABCPK1234F", up.OcrText);                         // text kept for checking
+        Assert.Equal("RAJA KUMAR", up.Fields.Single(f => f.Key == "name.en").Value);
+
+        var corrected = await apps.CorrectFieldsAsync(a.Id, up.Id, new CorrectFieldsRequest(
+        [
+            new("name.en", "RAJA KUMAR S"),       // corrected
+            new("pan", "ABCPK1234F"),             // unchanged: keeps OCR source
+            new("father.name.en", ""),            // cleared: removed
+            new("mobile", "9876543210"),          // added
+        ]), _host.UserId, default);
+
+        var fields = corrected.Value!.Slots.Single(s => s.DocumentKey == "salary_certificate").Upload!.Fields.ToDictionary(f => f.Key);
+        Assert.Equal(("RAJA KUMAR S", FieldSource.Operator), (fields["name.en"].Value, fields["name.en"].Source));
+        Assert.Equal(FieldSource.Ocr, fields["pan"].Source);
+        Assert.False(fields.ContainsKey("father.name.en"));
+        Assert.Equal("9876543210", fields["mobile"].Value);
+
+        var bad = await apps.CorrectFieldsAsync(a.Id, up.Id, new CorrectFieldsRequest([new("aadhaar.number", "234567890123"), new("nope", "x")]), _host.UserId, default);
+        Assert.Equal(ResultStatus.ValidationFailed, bad.Status);
+    }
+}
+
+public class UploadAadhaarTests : IDisposable
+{
+    private readonly TestHost _host = new();
+    public void Dispose() => _host.Dispose();
+
+    [Fact]
+    public async Task Full_aadhaar_typed_in_check_and_correct_is_encrypted_used_and_shown_only_with_a_reason()
+    {
+        await using var db = _host.NewDb();
+        var content = new ServiceContentService(db);
+        await content.SeedAsync(default);
+        var services = new ServiceAvailabilityService(db, content);
+        await services.SetActiveAsync("REV-103", true, _host.UserId, default);
+        var intake = new DocumentIntakeService(db, _host.Store, new FakeOcr(null), new AadhaarSecureQrDecoder(), _host.Storage);
+        var apps = new ApplicationService(db, services, intake, _host.Store, _host.Storage);
+        var a = (await apps.CreateAsync(new CreateApplicationRequest("REV-103", new Dictionary<string, string> { ["occupation"] = "salaried" }),
+            _host.UserId, default)).Value!;
+        using var bmp = new SKBitmap(200, 120);
+        using (var c = new SKCanvas(bmp)) c.Clear(SKColors.White);
+        var png = SKImage.FromBitmap(bmp).Encode(SKEncodedImageFormat.Png, 100).ToArray();
+        var aadhaarUp = (await apps.UploadAsync(a.Id, "aadhaar", DocumentSide.Front, png, "a.png", "image/png", _host.UserId, default))
+            .Value!.Slots.Single(s => s.DocumentKey == "aadhaar" && s.Side == DocumentSide.Front).Upload!;
+        var photoUp = (await apps.UploadAsync(a.Id, "photo", DocumentSide.Single, png, "p.png", "image/png", _host.UserId, default))
+            .Value!.Slots.Single(s => s.DocumentKey == "photo").Upload!;
+        Assert.False(aadhaarUp.FullAadhaarKnown);
+
+        var number = TestHost.MakeAadhaar("23456789012");
+        var saved = (await apps.CorrectFieldsAsync(a.Id, aadhaarUp.Id, new CorrectFieldsRequest([], number), _host.UserId, default)).Value!;
+
+        var up = saved.Slots.Single(s => s.DocumentKey == "aadhaar" && s.Side == DocumentSide.Front).Upload!;
+        Assert.True(up.FullAadhaarKnown);
+        Assert.Equal($"XXXX XXXX {number[^4..]}", up.AadhaarMasked);
+        Assert.DoesNotContain(up.Fields, f => f.Key == "aadhaar.last4");              // the number has its own box
+        Assert.True(saved.FullAadhaarKnown);                                           // the CAN search can use it now
+        Assert.Equal(number, (await apps.AadhaarForCanSearchAsync(a.Id, null, _host.UserId, default)).Value);
+
+        Assert.Equal(ResultStatus.ValidationFailed, (await apps.RevealUploadAadhaarAsync(a.Id, up.Id, "", _host.UserId, default)).Status);
+        Assert.Equal(number, (await apps.RevealUploadAadhaarAsync(a.Id, up.Id, "check the card", _host.UserId, default)).Value!.AadhaarNumber);
+        Assert.Contains(await db.AuditEntries.ToListAsync(), x => x.Action == "aadhaar.revealed" && x.Note!.Contains("check the card"));
+
+        // Wrong number, or an upload that is not an Aadhaar, is refused.
+        var bad = number[..11] + (char)('0' + (number[11] - '0' + 1) % 10);
+        Assert.Equal(ResultStatus.ValidationFailed, (await apps.CorrectFieldsAsync(a.Id, up.Id, new CorrectFieldsRequest([], bad), _host.UserId, default)).Status);
+        Assert.Equal(ResultStatus.ValidationFailed, (await apps.CorrectFieldsAsync(a.Id, photoUp.Id, new CorrectFieldsRequest([], number), _host.UserId, default)).Status);
+    }
+}

@@ -62,3 +62,12 @@ public class ServiceSetting
     public DateTimeOffset UpdatedAt { get; set; }
     public Guid UpdatedBy { get; set; }
 }
+
+/// Shop-wide settings (key / value), e.g. "aadhaar.show_full".
+public class AppSetting
+{
+    public string Key { get; set; } = "";
+    public string Value { get; set; } = "";
+    public DateTimeOffset UpdatedAt { get; set; }
+    public Guid UpdatedBy { get; set; }
+}

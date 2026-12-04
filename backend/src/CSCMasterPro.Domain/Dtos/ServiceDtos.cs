@@ -33,9 +33,28 @@ public record DocumentRequirement(
     string? WhenQuestion = null,
     IReadOnlyList<string>? WhenAnswers = null,
     string Whose = DocumentOwners.Applicant,
-    bool FrontAndBack = false)   // both sides needed: two upload slots
+    bool FrontAndBack = false,   // both sides needed: two upload slots
+    string Stage = DocumentStages.Start)
 {
     public string WhoseLabel => DocumentOwners.Label(Whose);
+    public string StageLabel => DocumentStages.Label(Stage);
+}
+
+/// When a document is uploaded in the application.
+public static class DocumentStages
+{
+    /// With the application, before the portal is filled.
+    public const string Start = "start";
+    /// After the form is filled, just before payment (e.g. the signed self declaration).
+    public const string BeforePayment = "before_payment";
+
+    public static readonly IReadOnlyDictionary<string, string> Labels = new Dictionary<string, string>
+    {
+        [Start] = "At the start",
+        [BeforePayment] = "Before payment",
+    };
+
+    public static string Label(string key) => Labels.TryGetValue(key, out var l) ? l : key;
 }
 
 /// Whose document it is. Keys are stable; labels are what the operator sees.
@@ -108,3 +127,38 @@ public record ServiceContentSaveRequest(
     bool Verified, IReadOnlyList<ServiceQuestion> Questions, IReadOnlyList<DocumentRequirement> Documents);
 
 public record DocumentOwnerInfo(string Key, string Label);
+
+// ---------- Applications and document upload ----------
+
+public record CreateApplicationRequest(string ServiceKey, IReadOnlyDictionary<string, string> Answers);
+
+/// What was uploaded into a slot and what was read from it.
+public record UploadedDocument(
+    Guid Id, string FileName, string ContentType, CSCMasterPro.Domain.Entities.DocumentType DetectedType,
+    string? AadhaarMasked, IReadOnlyList<ExtractedField> Fields, IReadOnlyList<string> Warnings, DateTimeOffset UploadedAt,
+    string? OcrText = null, bool FullAadhaarKnown = false);
+
+/// The operator's corrections to what was read from one upload. A field with an empty
+/// value is removed.
+/// AadhaarNumber: for Aadhaar uploads, the full number typed or corrected by the operator
+/// (saved encrypted; null or empty leaves it as it is).
+public record CorrectFieldsRequest(IReadOnlyList<FieldCorrection> Fields, string? AadhaarNumber = null);
+public record FieldCorrection(string Key, string Value);
+
+/// One upload slot: a required/optional document, or one side of a two-sided one.
+public record UploadSlot(
+    string DocumentKey, CSCMasterPro.Domain.Entities.DocumentSide Side, string Name, string? Note,
+    string Whose, string WhoseLabel, bool Optional, UploadedDocument? Upload, string Stage = DocumentStages.Start);
+
+public record ApplicationDto(
+    Guid Id, string ServiceKey, string ServiceCode, string ServiceName, CSCMasterPro.Domain.Entities.JobStatus Status,
+    IReadOnlyDictionary<string, string> Answers, IReadOnlyList<UploadSlot> Slots,
+    int RequiredSlots, int RequiredUploaded, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
+    string? AadhaarMasked = null, bool FullAadhaarKnown = false, string? CanNumber = null);
+// AadhaarMasked / FullAadhaarKnown: from the uploaded Aadhaar (the full number never leaves the server).
+// RequiredSlots / RequiredUploaded count only "at the start" documents; "before payment"
+// documents are asked for at the payment step.
+
+public record ApplicationListItem(
+    Guid Id, string ServiceCode, string ServiceName, CSCMasterPro.Domain.Entities.JobStatus Status,
+    int RequiredSlots, int RequiredUploaded, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);

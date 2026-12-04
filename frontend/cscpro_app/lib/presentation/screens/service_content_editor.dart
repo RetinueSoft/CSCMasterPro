@@ -34,7 +34,7 @@ class _Question {
 
 class _Document {
   _Document(this.key, String name, String? note, this.whose, this.optional, this.when, this.whenAnswers,
-      [this.frontAndBack = false])
+      [this.frontAndBack = false, this.stage = 'start'])
       : name = TextEditingController(text: name),
         note = TextEditingController(text: note ?? '');
   final String key; // '' for a new document: the server makes it
@@ -43,6 +43,7 @@ class _Document {
   String whose;
   bool optional;
   bool frontAndBack; // both sides needed: two upload slots
+  String stage; // 'start' or 'before_payment' 
   _Question? when; // null = always needed
   Set<_Option> whenAnswers;
 }
@@ -76,7 +77,7 @@ class _ServiceContentEditorState extends ConsumerState<ServiceContentEditor> {
         final when = questions.where((q) => q.key == d['whenQuestion']).firstOrNull;
         final answers = {for (final a in (d['whenAnswers'] as List?) ?? const []) a as String};
         documents.add(_Document(d['key'], d['name'], d['note'], d['whose'], d['optional'] ?? false, when,
-            {...?when?.options.where((o) => answers.contains(o.value))}, d['frontAndBack'] ?? false));
+            {...?when?.options.where((o) => answers.contains(o.value))}, d['frontAndBack'] ?? false, d['stage'] ?? 'start'));
       }
       setState(() {
         _title = '${j['code']}  ${j['name']}';
@@ -143,6 +144,7 @@ class _ServiceContentEditorState extends ConsumerState<ServiceContentEditor> {
             'whose': d.whose,
             'optional': d.optional,
             'frontAndBack': d.frontAndBack,
+            'stage': d.stage,
             'whenQuestion': d.when?.key,
             'whenAnswers': [for (final o in d.whenAnswers) o.value],
           },
@@ -403,6 +405,18 @@ class _ServiceContentEditorState extends ConsumerState<ServiceContentEditor> {
               selected: d.frontAndBack,
               onSelected: (v) {
                 d.frontAndBack = v;
+                _changed();
+              },
+            ),
+            const Text('Upload:'),
+            DropdownButton<String>(
+              value: d.stage,
+              items: const [
+                DropdownMenuItem(value: 'start', child: Text('At the start')),
+                DropdownMenuItem(value: 'before_payment', child: Text('Before payment')),
+              ],
+              onChanged: (v) {
+                d.stage = v ?? 'start';
                 _changed();
               },
             ),

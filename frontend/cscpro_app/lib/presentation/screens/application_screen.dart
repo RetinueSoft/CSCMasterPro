@@ -1,0 +1,877 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../application/providers.dart';
+import '../../core_engine/models.dart';
+import '../../foundation/api_client.dart';
+import '../widgets/common.dart';
+import '../widgets/image_viewer.dart';
+
+/// One application: upload each needed document into its slot (grouped by whose
+/// document it is; two-sided ones have Front and Back), see what was read, and log in
+/// to the e-Sevai portal.
+class ApplicationScreen extends ConsumerStatefulWidget {
+  const ApplicationScreen({super.key, required this.id});
+  final String id;
+
+  @override
+  ConsumerState<ApplicationScreen> createState() => _ApplicationScreenState();
+}
+
+class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
+  Application? _app;
+  String? _error;
+  bool _serviceOpen = false;
+  final _busy = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final a = await ref.read(applicationRepositoryProvider).get(widget.id);
+      if (mounted) setState(() => (_app = a, _error = null));
+    } catch (e) {
+      if (mounted) setState(() => _error = '$e');
+    }
+  }
+
+  String _slotId(UploadSlot s) => '${s.documentKey}/${s.side}';
+
+  Future<void> _upload(UploadSlot slot) async {
+    final picked = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['jpg', 'jpeg', 'png', 'webp', 'pdf'],
+      withData: true,
+    );
+    final file = picked?.files.firstOrNull;
+    if (file?.bytes == null) return;
+    setState(() => _busy.add(_slotId(slot)));
+    try {
+      final a = await ref.read(applicationRepositoryProvider).upload(widget.id, slot, file!.name, file.bytes!);
+      if (mounted) setState(() => _app = a);
+    } catch (e) {
+      if (mounted) showMessage(context, '${slot.name}: $e', error: true);
+    } finally {
+      if (mounted) setState(() => _busy.remove(_slotId(slot)));
+    }
+  }
+
+  Future<void> _remove(UploadSlot slot) async {
+    setState(() => _busy.add(_slotId(slot)));
+    try {
+      final a = await ref.read(applicationRepositoryProvider).remove(widget.id, slot);
+      if (mounted) setState(() => _app = a);
+    } catch (e) {
+      if (mounted) showMessage(context, '$e', error: true);
+    } finally {
+      if (mounted) setState(() => _busy.remove(_slotId(slot)));
+    }
+  }
+
+  /// Image, the details read from it (editable) and the OCR text, side by side.
+  Future<void> _check(UploadSlot slot) async {
+    final up = slot.upload!;
+    Uint8List? bytes;
+    if (up.contentType != 'application/pdf') {
+      try {
+        bytes = await ref.read(applicationRepositoryProvider).file(widget.id, up.id);
+      } catch (_) {/* show the details without the picture */}
+    }
+    if (!mounted) return;
+    final result = await showDialog<_CheckResult>(
+      context: context,
+      builder: (_) => _CheckDialog(applicationId: widget.id, slot: slot, image: bytes),
+    );
+    if (result == null || !mounted) return;
+    setState(() => _app = result.application);
+    if (result.readAgain) {
+      // Show the new reading straight away.
+      final again = result.application.slots
+          .firstWhere((s) => s.documentKey == slot.documentKey && s.side == slot.side);
+      if (again.upload != null) _check(again);
+    }
+  }
+
+  Future<void> _view(UploadSlot slot) async {
+    final up = slot.upload!;
+    if (up.contentType == 'application/pdf') {
+      showMessage(context, 'PDF preview is not available yet: ${up.fileName}');
+      return;
+    }
+    try {
+      final bytes = await ref.read(applicationRepositoryProvider).file(widget.id, up.id);
+      if (!mounted) return;
+      final size = MediaQuery.of(context).size;
+      await showDialog<void>(
+        context: context,
+        builder: (c) => Dialog(
+          child: SizedBox(
+            width: size.width * 0.85,
+            height: size.height * 0.85,
+            child: Column(children: [
+              Expanded(child: DocumentImageViewer(bytes: bytes)),
+              TextButton(onPressed: () => Navigator.pop(c), child: const Text('Close')),
+            ]),
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) showMessage(context, '$e', error: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final a = _app;
+    return Scaffold(
+      appBar: AppBar(title: Text(a == null ? 'Application' : '${a.serviceCode}  ${a.serviceName}')),
+      body: _error != null
+          ? ErrorView(message: _error!, onRetry: _load)
+          : a == null
+              ? const Center(child: CircularProgressIndicator())
+              : _body(context, a),
+    );
+  }
+
+  Widget _body(BuildContext context, Application a) {
+    final theme = Theme.of(context);
+    final labels = {for (final f in ref.watch(fieldCatalogProvider).value ?? <FieldInfo>[]) f.key: f.label};
+    final ready = a.requiredUploaded == a.requiredSlots;
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(children: [
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(applicationStatusLabel(a.status), style: theme.textTheme.titleMedium),
+                const SizedBox(height: 6),
+                LinearProgressIndicator(value: a.requiredSlots == 0 ? 1 : a.requiredUploaded / a.requiredSlots),
+                const SizedBox(height: 6),
+                Text('${a.requiredUploaded} of ${a.requiredSlots} required uploads done'),
+              ]),
+            ),
+            const SizedBox(width: 16),
+            Icon(ready ? Icons.check_circle : Icons.pending_outlined, color: ready ? Colors.green : Colors.orange, size: 36),
+          ]),
+        ),
+      ),
+      const SizedBox(height: 16),
+      Text('1. Documents', style: theme.textTheme.titleMedium),
+      const SizedBox(height: 4),
+      // Only the documents needed now. "Before payment" ones (e.g. the signed self
+      // declaration) are asked for at the payment step, not here.
+      ..._byPerson(theme, a.slots.where((s) => s.stage == 'start').toList(), labels),
+      const SizedBox(height: 20),
+      Text('2. Log in to e-Sevai', style: theme.textTheme.titleMedium),
+      const SizedBox(height: 8),
+      // Last step: once the documents are in, log in to the portal to fill the form.
+      _EsevaiLoginCard(
+        documentsReady: ready,
+        serviceKey: a.serviceKey,
+        serviceCode: a.serviceCode,
+        onServiceOpen: () => setState(() => _serviceOpen = true),
+      ),
+      if (_serviceOpen || a.canNumber != null) ...[
+        const SizedBox(height: 20),
+        Text('3. Citizen account (CAN)', style: theme.textTheme.titleMedium),
+        const SizedBox(height: 8),
+        _CanCard(application: a, onChanged: _load),
+      ],
+      const SizedBox(height: 40),
+    ]);
+  }
+
+  /// Slots grouped by whose document it is, in the order they first appear.
+  List<Widget> _byPerson(ThemeData theme, List<UploadSlot> slots, Map<String, String> labels) => [
+        for (final whose in {for (final s in slots) s.whose}) ...[
+          Padding(
+            padding: const EdgeInsets.only(top: 8, bottom: 6),
+            child: Row(children: [
+              Icon(Icons.person_outline, size: 18, color: theme.colorScheme.primary),
+              const SizedBox(width: 6),
+              Text(slots.firstWhere((s) => s.whose == whose).whoseLabel,
+                  style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
+            ]),
+          ),
+          Card(
+            child: Column(children: [
+              for (final s in slots.where((s) => s.whose == whose)) _slotTile(theme, s, labels),
+            ]),
+          ),
+        ],
+      ];
+
+  Widget _slotTile(ThemeData theme, UploadSlot s, Map<String, String> labels) {
+    final up = s.upload;
+    final busy = _busy.contains(_slotId(s));
+    final side = s.side == 'Single' ? '' : ' - ${s.side}';
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Icon(
+            up != null ? Icons.check_circle : (s.optional ? Icons.radio_button_unchecked : Icons.error_outline),
+            color: up != null ? Colors.green : (s.optional ? Colors.grey : Colors.orange),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('${s.name}$side${s.optional ? '  (if available)' : ''}', style: theme.textTheme.bodyLarge),
+              if (up != null)
+                Text('${up.fileName}${up.detectedType != 'Other' ? '  ·  read as ${documentTypeLabel(up.detectedType)}' : ''}'
+                    '${up.aadhaarMasked != null ? '  ·  ${up.aadhaarMasked}' : ''}',
+                    style: theme.textTheme.bodySmall)
+              else if (s.note != null)
+                Text(s.note!, style: theme.textTheme.bodySmall),
+            ]),
+          ),
+          if (busy)
+            const Padding(padding: EdgeInsets.all(8), child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)))
+          else ...[
+            if (up != null)
+              TextButton.icon(
+                onPressed: () => _check(s),
+                icon: const Icon(Icons.fact_check_outlined, size: 18),
+                label: const Text('Check & correct'),
+              ),
+            if (up != null) IconButton(tooltip: 'View', icon: const Icon(Icons.visibility_outlined), onPressed: () => _view(s)),
+            if (up != null) IconButton(tooltip: 'Remove', icon: const Icon(Icons.delete_outline), onPressed: () => _remove(s)),
+            const SizedBox(width: 4),
+            up == null
+                ? FilledButton.tonalIcon(onPressed: () => _upload(s), icon: const Icon(Icons.upload), label: const Text('Upload'))
+                : OutlinedButton(onPressed: () => _upload(s), child: const Text('Replace')),
+          ],
+        ]),
+        if (up != null && up.fields.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(left: 34, top: 6),
+            child: Wrap(spacing: 6, runSpacing: 6, children: [
+              for (final f in up.fields)
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text('${labels[f.key] ?? f.key}: ${f.key == 'dob' ? formatDate(f.value) : f.value}',
+                      style: const TextStyle(fontSize: 12)),
+                  avatar: SourceChip(source: f.source, confidence: f.confidence),
+                ),
+            ]),
+          ),
+        if (up != null)
+          for (final w in up.warnings)
+            Padding(
+              padding: const EdgeInsets.only(left: 34, top: 4),
+              child: Text(w, style: const TextStyle(fontSize: 12, color: Color(0xFFB45309))),
+            ),
+      ]),
+    );
+  }
+}
+
+/// "Log in to e-Sevai": the robot opens e-Sevai in a HIDDEN browser on the shop PC and
+/// types the saved user ID and password. The CAPTCHA picture is shown here; the operator
+/// types it here and the robot presses Login. Fallbacks: see the hidden screen, or open
+/// a visible browser window.
+class _EsevaiLoginCard extends ConsumerStatefulWidget {
+  const _EsevaiLoginCard(
+      {required this.documentsReady, required this.serviceKey, required this.serviceCode, required this.onServiceOpen});
+  final String serviceKey;
+  final String serviceCode;
+
+  /// Called when the service form is open on the portal (the CAN step can start).
+  final VoidCallback onServiceOpen;
+
+  /// The login is the last step: it is offered once the start documents are uploaded.
+  final bool documentsReady;
+
+  @override
+  ConsumerState<_EsevaiLoginCard> createState() => _EsevaiLoginCardState();
+}
+
+class _EsevaiLoginCardState extends ConsumerState<_EsevaiLoginCard> {
+  static const _portal = 'tn.esevai';
+  final _captchaText = TextEditingController();
+  final _captchaFocus = FocusNode();
+  RobotStatus? _status;
+  Uint8List? _captcha;
+  int? _captchaShown;
+  bool _working = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _run(() => ref.read(portalRepositoryProvider).session(_portal), quiet: true);
+    _loadMode();
+  }
+
+  @override
+  void dispose() {
+    _captchaText.dispose();
+    _captchaFocus.dispose();
+    super.dispose();
+  }
+
+  /// Runs a robot call, then fetches the new CAPTCHA picture when there is one.
+  Future<void> _run(Future<RobotStatus> Function() call, {bool quiet = false}) async {
+    setState(() => _working = true);
+    try {
+      final s = await call();
+      if (s.captchaVersion != null && s.captchaVersion != _captchaShown) {
+        final picture = await ref.read(portalRepositoryProvider).captcha(_portal);
+        _captcha = picture;
+        _captchaShown = s.captchaVersion;
+        _captchaText.clear();
+        _captchaFocus.requestFocus();
+      }
+      if (mounted) setState(() => _status = s);
+      if (s.openServiceCode == widget.serviceCode) widget.onServiceOpen();
+      // Logged in: open this application's service form on e-Sevai (once).
+      if (s.state == 'LoggedIn' && s.openServiceCode != widget.serviceCode && !_openTried) {
+        _openTried = true;
+        final opened = await ref.read(portalRepositoryProvider).openService(_portal, widget.serviceKey);
+        if (mounted) setState(() => _status = opened);
+        if (opened.openServiceCode == widget.serviceCode) widget.onServiceOpen();
+      }
+    } catch (e) {
+      if (mounted && !quiet) showMessage(context, '$e', error: true);
+    } finally {
+      if (mounted) setState(() => _working = false);
+    }
+  }
+
+  bool _openTried = false;
+  bool? _hidden;
+
+  Future<void> _loadMode() async {
+    try {
+      final h = await ref.read(portalRepositoryProvider).robotHidden();
+      if (mounted) setState(() => _hidden = h);
+    } catch (_) {}
+  }
+
+  Future<void> _setMode(bool showWindow) async {
+    try {
+      final h = await ref.read(portalRepositoryProvider).setRobotHidden(!showWindow);
+      if (!mounted) return;
+      setState(() => _hidden = h);
+      final open = (_status?.state ?? 'NotStarted') != 'NotStarted' && _status?.state != 'Closed';
+      showMessage(context, open ? 'Saved. It applies from the next Log in to e-Sevai.' : 'Saved.');
+    } catch (e) {
+      if (mounted) showMessage(context, '$e', error: true);
+    }
+  }
+
+  void _openAgain() {
+    _openTried = true;
+    _run(() => ref.read(portalRepositoryProvider).openService(_portal, widget.serviceKey));
+  }
+
+  void _submit() {
+    final text = _captchaText.text.trim();
+    if (text.isEmpty || _working) return;
+    _run(() => ref.read(portalRepositoryProvider).submitCaptcha(_portal, text));
+  }
+
+  Future<void> _seeScreen() async {
+    try {
+      final png = await ref.read(portalRepositoryProvider).screen(_portal);
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (c) => Dialog(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Padding(padding: EdgeInsets.all(12), child: Text('What the hidden e-Sevai browser shows now')),
+            Flexible(child: InteractiveViewer(child: Image.memory(png))),
+            TextButton(onPressed: () => Navigator.pop(c), child: const Text('Close')),
+          ]),
+        ),
+      );
+    } catch (e) {
+      if (mounted) showMessage(context, '$e', error: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = _status;
+    final state = s?.state ?? 'NotStarted';
+    final waiting = state == 'WaitingForCaptcha' && _captcha != null;
+    final browserOpen = state != 'NotStarted' && state != 'Closed';
+    final (icon, color) = switch (state) {
+      'LoggedIn' => (Icons.verified_user, Colors.green),
+      'WaitingForCaptcha' || 'Opening' || 'CheckingCaptcha' => (Icons.hourglass_top, Colors.orange),
+      'Failed' || 'Closed' => (Icons.error_outline, Colors.red),
+      _ => (Icons.login, Colors.grey),
+    };
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Icon(icon, color: color),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(
+                    state == 'LoggedIn'
+                        ? (s?.openServiceCode == widget.serviceCode
+                            ? 'e-Sevai: ${widget.serviceCode} form is open'
+                            : 'Logged in to e-Sevai')
+                        : 'e-Sevai login',
+                    style: Theme.of(context).textTheme.titleSmall),
+                Text(state == 'NotStarted'
+                    ? (widget.documentsReady
+                        ? 'Logs in to e-Sevai in the background with the saved user ID and password. You only type the CAPTCHA, here.'
+                        : 'Upload the documents above first.')
+                    : s!.message),
+              ]),
+            ),
+            if (_working) const Padding(padding: EdgeInsets.all(8), child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))),
+            if (state == 'LoggedIn' && s?.openServiceCode != widget.serviceCode && !_working)
+              OutlinedButton(onPressed: _openAgain, child: Text('Open ${widget.serviceCode}')),
+            if (!waiting && state != 'LoggedIn' && !_working)
+              FilledButton.icon(
+                onPressed: !widget.documentsReady ? null : () => _run(() => ref.read(portalRepositoryProvider).login(_portal)),
+                icon: const Icon(Icons.login),
+                label: Text(state == 'NotStarted' ? 'Log in to e-Sevai' : 'Try again'),
+              ),
+            if (browserOpen)
+              PopupMenuButton<String>(
+                tooltip: 'More',
+                onSelected: (v) => v == 'screen'
+                    ? _seeScreen()
+                    : _run(() => ref.read(portalRepositoryProvider).show(_portal)),
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'screen', child: Text('See e-Sevai screen')),
+                  PopupMenuItem(value: 'show', child: Text('Show browser window')),
+                ],
+              ),
+          ]),
+          if (waiting) ...[
+            const SizedBox(height: 12),
+            Wrap(spacing: 12, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+              Container(
+                decoration: BoxDecoration(border: Border.all(color: Colors.grey.shade400), borderRadius: BorderRadius.circular(6)),
+                padding: const EdgeInsets.all(6),
+                // Shown larger so it is easy to read.
+                child: Image.memory(_captcha!, height: 60, fit: BoxFit.contain, filterQuality: FilterQuality.high, gaplessPlayback: true),
+              ),
+              IconButton(
+                tooltip: 'New CAPTCHA',
+                icon: const Icon(Icons.refresh),
+                onPressed: _working ? null : () => _run(() => ref.read(portalRepositoryProvider).newCaptcha(_portal)),
+              ),
+              SizedBox(
+                width: 200,
+                child: TextField(
+                  controller: _captchaText,
+                  focusNode: _captchaFocus,
+                  autofocus: true,
+                  enabled: !_working,
+                  decoration: const InputDecoration(labelText: 'Type the CAPTCHA'),
+                  onSubmitted: (_) => _submit(),
+                ),
+              ),
+              FilledButton(onPressed: _working ? null : _submit, child: const Text('Login')),
+            ]),
+          ],
+          if (_hidden != null)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              value: !_hidden!,
+              onChanged: _setMode,
+              title: const Text('Show the e-Sevai browser window (testing)'),
+              subtitle: Text(_hidden!
+                  ? 'Off: e-Sevai runs hidden; you only see the CAPTCHA here.'
+                  : 'On: the robot works in a visible Edge window on this PC. Applies from the next login.'),
+            ),
+        ]),
+      ),
+    );
+  }
+}
+
+/// CAN step: search e-District by the applicant's Aadhaar, show every CAN found (one
+/// Aadhaar can have several), use the one the operator picks, or register a new CAN.
+class _CanCard extends ConsumerStatefulWidget {
+  const _CanCard({required this.application, required this.onChanged});
+  final Application application;
+  final VoidCallback onChanged;
+
+  @override
+  ConsumerState<_CanCard> createState() => _CanCardState();
+}
+
+class _CanCardState extends ConsumerState<_CanCard> {
+  final _aadhaar = TextEditingController();
+  CanSearchResult? _result;
+  String? _message;
+  String? _aadhaarError;
+  bool _working = false;
+
+  @override
+  void dispose() {
+    _aadhaar.dispose();
+    super.dispose();
+  }
+
+  Future<void> _do(Future<void> Function() action) async {
+    setState(() => _working = true);
+    try {
+      await action();
+    } on ApiException catch (e) {
+      if (mounted) setState(() => (_aadhaarError = e.fieldErrors['aadhaar'], _message = e.fieldErrors.isEmpty ? e.message : null));
+    } catch (e) {
+      if (mounted) setState(() => _message = '$e');
+    } finally {
+      if (mounted) setState(() => _working = false);
+    }
+  }
+
+  void _search() => _do(() async {
+        _aadhaarError = null;
+        final typed = _aadhaar.text.replaceAll(' ', '');
+        final r = await ref.read(applicationRepositoryProvider).searchCan(widget.application.id, typed.isEmpty ? null : typed);
+        if (mounted) setState(() => (_result = r, _message = r.message));
+      });
+
+  void _select(CanRow row) => _do(() async {
+        final s = await ref.read(applicationRepositoryProvider).selectCan(widget.application.id, _result!.rows.indexOf(row));
+        if (mounted) setState(() => (_result = null, _message = s.message));
+        widget.onChanged();
+      });
+
+  void _register() => _do(() async {
+        final s = await ref.read(applicationRepositoryProvider).registerCan(widget.application.id);
+        if (mounted) setState(() => (_result = null, _message = s.message));
+      });
+
+  @override
+  Widget build(BuildContext context) {
+    final a = widget.application;
+    final theme = Theme.of(context);
+    final r = _result;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          if (a.canNumber != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Row(children: [
+                const Icon(Icons.verified, color: Colors.green),
+                const SizedBox(width: 8),
+                Text('CAN ${a.canNumber} selected for this application.', style: theme.textTheme.titleSmall),
+              ]),
+            ),
+          Wrap(spacing: 12, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            SizedBox(
+              width: 260,
+              child: TextField(
+                controller: _aadhaar,
+                obscureText: true,
+                keyboardType: TextInputType.number,
+                enabled: !_working,
+                decoration: InputDecoration(
+                  labelText: 'Applicant Aadhaar number',
+                  errorText: _aadhaarError,
+                  helperText: a.fullAadhaarKnown
+                      ? 'Leave empty to use the uploaded Aadhaar (${a.aadhaarMasked})'
+                      : a.aadhaarMasked != null
+                          ? 'Only ${a.aadhaarMasked} was read from the upload: type the full number'
+                          : 'Type the 12-digit number',
+                  helperMaxLines: 2,
+                ),
+                onSubmitted: (_) => _search(),
+              ),
+            ),
+            FilledButton.icon(onPressed: _working ? null : _search, icon: const Icon(Icons.search), label: const Text('Search CAN')),
+            OutlinedButton.icon(
+              onPressed: _working ? null : _register,
+              icon: const Icon(Icons.person_add_alt),
+              label: const Text('Register new CAN'),
+            ),
+            if (_working) const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+          ]),
+          if (_message != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_message!)),
+          if (r != null && r.rows.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: DataTable(
+                columns: [
+                  for (final h in r.headers) DataColumn(label: Text(h)),
+                  const DataColumn(label: Text('')),
+                ],
+                rows: [
+                  for (final row in r.rows)
+                    DataRow(cells: [
+                      for (var i = 0; i < r.headers.length; i++) DataCell(Text(i < row.cells.length ? row.cells[i] : '')),
+                      DataCell(FilledButton.tonal(onPressed: _working ? null : () => _select(row), child: const Text('Use this CAN'))),
+                    ]),
+                ],
+              ),
+            ),
+          ],
+        ]),
+      ),
+    );
+  }
+}
+
+class _CheckResult {
+  _CheckResult(this.application, {this.readAgain = false});
+  final Application application;
+  final bool readAgain;
+}
+
+/// Check & correct one upload: the image, every detail read from it (editable, add or
+/// clear), and the full text read from the image.
+class _CheckDialog extends ConsumerStatefulWidget {
+  const _CheckDialog({required this.applicationId, required this.slot, required this.image});
+  final String applicationId;
+  final UploadSlot slot;
+  final Uint8List? image;
+
+  @override
+  ConsumerState<_CheckDialog> createState() => _CheckDialogState();
+}
+
+class _CheckDialogState extends ConsumerState<_CheckDialog> {
+  late final Map<String, TextEditingController> _values = {
+    for (final f in widget.slot.upload!.fields) f.key: TextEditingController(text: f.value),
+  };
+  late final Map<String, ExtractedField> _read = {for (final f in widget.slot.upload!.fields) f.key: f};
+  Map<String, String> _errors = {};
+  bool _saving = false;
+  final _fullAadhaar = TextEditingController();
+  String? _shownAadhaar;
+
+  bool get _isAadhaar => widget.slot.documentKey.toLowerCase().contains('aadhaar');
+  bool get _isRation => widget.slot.documentKey.toLowerCase().contains('ration');
+
+  @override
+  void dispose() {
+    for (final c in _values.values) {
+      c.dispose();
+    }
+    _fullAadhaar.dispose();
+    super.dispose();
+  }
+
+  /// Asks why, then shows the full number once (logged on the server).
+  Future<void> _showAadhaar() async {
+    final reason = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Show full Aadhaar number'),
+        content: TextField(controller: reason, autofocus: true, decoration: const InputDecoration(labelText: 'Reason (recorded)')),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Show')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      final n = await ref.read(applicationRepositoryProvider)
+          .revealUploadAadhaar(widget.applicationId, widget.slot.upload!.id, reason.text);
+      if (mounted) setState(() => _shownAadhaar = '${n.substring(0, 4)} ${n.substring(4, 8)} ${n.substring(8)}');
+    } on ApiException catch (e) {
+      if (mounted) showMessage(context, e.fieldErrors['reason'] ?? e.message, error: true);
+    }
+  }
+
+  Future<void> _save() async {
+    setState(() => (_saving = true, _errors = {}));
+    try {
+      final typed = _fullAadhaar.text.replaceAll(' ', '');
+      final app = await ref.read(applicationRepositoryProvider).correctFields(
+          widget.applicationId, widget.slot.upload!.id, {for (final e in _values.entries) e.key: e.value.text},
+          aadhaarNumber: typed.isEmpty ? null : typed);
+      if (mounted) Navigator.pop(context, _CheckResult(app));
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _errors = e.fieldErrors.isEmpty ? {'_': e.message} : e.fieldErrors);
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  int _turns = 0;
+
+  /// "XXXX XXXX 2071": only the last 4 digits are shown (full display is off).
+  static bool _masked(String? shown) => shown == null || shown.contains('X');
+
+  static String _groupTitle(String? group) => switch (group) {
+        'Address' => 'Address (English)',
+        'Address (Tamil)' => 'Address (Tamil)',
+        'Family members' => 'Family members',
+        _ => 'Details',
+      };
+
+  /// Read the picture again as it is turned on screen (it is then stored that way).
+  Future<void> _readAgain() async {
+    setState(() => _saving = true);
+    try {
+      final app = await ref.read(applicationRepositoryProvider).reread(widget.applicationId, widget.slot.upload!.id, _turns);
+      if (mounted) Navigator.pop(context, _CheckResult(app, readAgain: true));
+    } catch (e) {
+      if (mounted) setState(() => (_errors = {'_': '$e'}, _saving = false));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final up = widget.slot.upload!;
+    final catalog = ref.watch(fieldCatalogProvider).value ?? <FieldInfo>[];
+    final labels = {for (final f in catalog) f.key: f.label};
+    final groups = {for (final f in catalog) f.key: f.group};
+    final addable = [for (final f in catalog) if (!_values.containsKey(f.key)) f];
+    final side = widget.slot.side == 'Single' ? '' : ' - ${widget.slot.side}';
+    final size = MediaQuery.of(context).size;
+
+    final details = ListView(padding: const EdgeInsets.all(12), children: [
+      if (_isAadhaar) ...[
+        Text('Full Aadhaar number', style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 4),
+        Row(children: [
+          Expanded(
+            child: Text(
+              _shownAadhaar ??
+                  (up.fullAadhaarKnown
+                      ? (_masked(up.aadhaarMasked) ? '${up.aadhaarMasked} (stored encrypted)' : up.aadhaarMasked ?? 'Stored')
+                      : 'Not read from this image'),
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            ),
+          ),
+          if (up.fullAadhaarKnown && _shownAadhaar == null && _masked(up.aadhaarMasked)) TextButton(onPressed: _showAadhaar, child: const Text('Show')),
+        ]),
+        const SizedBox(height: 6),
+        TextField(
+          controller: _fullAadhaar,
+          keyboardType: TextInputType.number,
+          obscureText: true,
+          decoration: InputDecoration(
+            labelText: up.fullAadhaarKnown ? 'Correct the full number (optional)' : 'Type the full 12-digit number',
+            errorText: _errors['aadhaarNumber'],
+            helperText: 'Checked with the Aadhaar check digit; saved encrypted.',
+          ),
+        ),
+        const Divider(height: 24),
+      ],
+      Text('Details read', style: Theme.of(context).textTheme.titleSmall),
+      const SizedBox(height: 4),
+      const Text('Correct anything that is wrong. Clear a value to remove it.', style: TextStyle(fontSize: 12)),
+      const SizedBox(height: 8),
+      if (_values.isEmpty) const Text('Nothing was read from this file. Add the details below if they are needed.'),
+      for (final (i, e) in _values.entries.indexed) ...[
+        if ((_isAadhaar || _isRation) && (i == 0 || _groupTitle(groups[e.key]) != _groupTitle(groups[_values.keys.elementAt(i - 1)])))
+          Padding(
+            padding: const EdgeInsets.only(top: 4, bottom: 6),
+            child: Text(_groupTitle(groups[e.key]),
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(color: Theme.of(context).colorScheme.primary)),
+          ),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: TextField(
+            controller: e.value,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              labelText: labels[e.key] ?? e.key,
+              errorText: _errors[e.key],
+              suffixIcon: Padding(
+                padding: const EdgeInsets.all(8),
+                child: _read[e.key] != null && _read[e.key]!.value == e.value.text
+                    ? SourceChip(source: _read[e.key]!.source, confidence: _read[e.key]!.confidence)
+                    : const SourceChip(source: FieldSource.operator),
+              ),
+            ),
+          ),
+        ),
+      ],
+      if (addable.isNotEmpty)
+        DropdownButton<String>(
+          hint: const Text('+ Add a detail'),
+          value: null,
+          items: [for (final f in addable) DropdownMenuItem(value: f.key, child: Text(f.label))],
+          onChanged: (k) => setState(() => _values[k!] = TextEditingController()),
+        ),
+      const Divider(height: 24),
+      Text('Text read from the image', style: Theme.of(context).textTheme.titleSmall),
+      const SizedBox(height: 4),
+      Container(
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(color: const Color(0xFFF1F5F9), borderRadius: BorderRadius.circular(6)),
+        child: SelectableText(
+          up.ocrText?.trim().isNotEmpty == true
+              ? up.ocrText!
+              : (up.contentType == 'application/pdf'
+                  ? 'PDF files are not read automatically.'
+                  : 'Text not available for this file (not read, or uploaded before text was kept).'),
+          style: const TextStyle(fontSize: 12, fontFamily: 'monospace'),
+        ),
+      ),
+      if (_errors['_'] != null) Text(_errors['_']!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+    ]);
+
+    return Dialog(
+      child: SizedBox(
+        width: size.width * 0.9,
+        height: size.height * 0.85,
+        child: Column(children: [
+          ListTile(
+            title: Text('${widget.slot.name}$side'),
+            subtitle: Text(up.fileName),
+            trailing: IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context)),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              if (widget.image != null)
+                Expanded(
+                  flex: 3,
+                  child: DocumentImageViewer(bytes: widget.image!, onTurned: (t) => setState(() => _turns = t)),
+                ),
+              if (widget.image != null) const VerticalDivider(width: 1),
+              Expanded(flex: 2, child: details),
+            ]),
+          ),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+              if (widget.image != null) ...[
+                Expanded(
+                  child: Text(
+                    _turns == 0
+                        ? 'Picture sideways? Turn it upright with ↺ ↻, then Read again.'
+                        : 'Turned ${_turns * 90}°. Read again to read it this way (typed details are kept).',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _saving ? null : _readAgain,
+                  icon: const Icon(Icons.document_scanner_outlined, size: 18),
+                  label: const Text('Read again'),
+                ),
+                const SizedBox(width: 8),
+              ],
+              TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+              const SizedBox(width: 8),
+              FilledButton(onPressed: _saving ? null : _save, child: Text(_saving ? 'Working…' : 'Save corrections')),
+            ]),
+          ),
+        ]),
+      ),
+    );
+  }
+}

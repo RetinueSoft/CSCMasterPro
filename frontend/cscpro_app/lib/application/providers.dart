@@ -6,33 +6,30 @@ import '../infrastructure/repositories.dart';
 
 /// Login state: the user's name when logged in, null otherwise.
 class Session {
-  const Session({this.userName, this.role, this.restoring = false});
+  const Session({this.userName, this.role});
   final String? userName;
   final String? role;
-  final bool restoring;
   bool get loggedIn => userName != null;
   bool get isAdmin => role == 'Admin';
 }
+
+/// The saved login, read in main() BEFORE the app starts. Restoring it later would
+/// mean a loading screen first, and on the web that screen resets the address bar,
+/// so a refresh or a link would always land on the dashboard.
+final savedLoginProvider = Provider<String?>((ref) => null);
 
 class SessionController extends Notifier<Session> {
   final _storage = TokenStorage();
 
   @override
   Session build() {
-    _restore();
-    return const Session(restoring: true);
-  }
-
-  Future<void> _restore() async {
-    final saved = await _storage.read();
-    final parts = saved?.split('\n') ?? const [];
+    final parts = ref.read(savedLoginProvider)?.split('\n') ?? const [];
     // token, name, role. An older saved login without the role asks to log in again.
     if (parts.length == 3) {
       ref.read(apiClientProvider).token = parts[0];
-      state = Session(userName: parts[1], role: parts[2]);
-    } else {
-      state = const Session();
+      return Session(userName: parts[1], role: parts[2]);
     }
+    return const Session();
   }
 
   Future<void> login(String phone, String password) async {
@@ -60,6 +57,11 @@ final documentRepositoryProvider = Provider((ref) => DocumentRepository(ref.watc
 final customerRepositoryProvider = Provider((ref) => CustomerRepository(ref.watch(apiClientProvider)));
 final settingsRepositoryProvider = Provider((ref) => SettingsRepository(ref.watch(apiClientProvider)));
 final serviceRepositoryProvider = Provider((ref) => ServiceRepository(ref.watch(apiClientProvider)));
+final applicationRepositoryProvider = Provider((ref) => ApplicationRepository(ref.watch(apiClientProvider)));
+final portalRepositoryProvider = Provider((ref) => PortalRepository(ref.watch(apiClientProvider)));
+
+final applicationListProvider =
+    FutureProvider.autoDispose<List<ApplicationListItem>>((ref) => ref.watch(applicationRepositoryProvider).list());
 
 /// All services, in the shop's priority order.
 final serviceListProvider = FutureProvider<List<ServiceSummary>>((ref) => ref.watch(serviceRepositoryProvider).list());

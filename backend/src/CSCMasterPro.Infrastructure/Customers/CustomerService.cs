@@ -11,12 +11,19 @@ using K = CSCMasterPro.Domain.Common.CanonicalKeys;
 
 namespace CSCMasterPro.Infrastructure.Customers;
 
-public partial class CustomerService(CscDbContext db, SecureStore store, StorageOptions storage)
+public partial class CustomerService(CscDbContext db, SecureStore store, StorageOptions storage, AadhaarDisplay? display = null)
 {
     public async Task<List<CustomerListItem>> ListAsync(string? search, CancellationToken ct)
     {
         var query = db.Customers.AsNoTracking();
-        if (!string.IsNullOrWhiteSpace(search))
+        var digits = search?.Replace(" ", "") ?? "";
+        if (digits.Length == 12 && digits.All(char.IsAsciiDigit))
+        {
+            // Full Aadhaar: found by its lookup code (the stored number is encrypted).
+            var code = store.AadhaarLookupCode(digits);
+            query = query.Where(c => c.AadhaarHash == code || c.Documents.Any(d => d.AadhaarHash == code));
+        }
+        else if (!string.IsNullOrWhiteSpace(search))
         {
             var s = search.Trim().ToLower();
             query = query.Where(c =>
@@ -24,11 +31,13 @@ public partial class CustomerService(CscDbContext db, SecureStore store, Storage
                 (c.Mobile != null && c.Mobile.Contains(s)) ||
                 (c.AadhaarMasked != null && c.AadhaarMasked.EndsWith(s)));
         }
-        return await query
+        var rows = await query
             .OrderByDescending(c => c.UpdatedAt)
             .Take(100)
-            .Select(c => new CustomerListItem(c.Id, c.DisplayName, c.Mobile, c.DateOfBirth, c.AadhaarMasked, c.UpdatedAt))
+            .Select(c => new { c.Id, c.DisplayName, c.Mobile, c.DateOfBirth, c.AadhaarMasked, c.AadhaarEncrypted, c.UpdatedAt })
             .ToListAsync(ct);
+        return await ShowListAsync(
+            rows.Select(r => (r.Id, r.DisplayName, r.Mobile, r.DateOfBirth, r.AadhaarMasked, r.AadhaarEncrypted, r.UpdatedAt)), ct);
     }
 
     public async Task<OperationResult<CustomerDto>> GetAsync(Guid id, CancellationToken ct)
@@ -36,7 +45,7 @@ public partial class CustomerService(CscDbContext db, SecureStore store, Storage
         var customer = await Load(id, ct);
         return customer is null
             ? OperationResult<CustomerDto>.NotFound("Customer not found.")
-            : OperationResult<CustomerDto>.Success(ToDto(customer));
+            : OperationResult<CustomerDto>.Success(await ToDtoAsync(customer, ct));
     }
 
     public async Task<OperationResult<CustomerDto>> CreateAsync(CustomerSaveRequest request, Guid userId, CancellationToken ct)
@@ -48,7 +57,7 @@ public partial class CustomerService(CscDbContext db, SecureStore store, Storage
 
         db.Customers.Add(customer);
         await db.SaveChangesAsync(ct);
-        return OperationResult<CustomerDto>.Success(ToDto((await Load(customer.Id, ct))!));
+        return OperationResult<CustomerDto>.Success(await ToDtoAsync((await Load(customer.Id, ct))!, ct));
     }
 
     public async Task<OperationResult<CustomerDto>> UpdateAsync(Guid id, CustomerSaveRequest request, Guid userId, CancellationToken ct)
@@ -61,7 +70,7 @@ public partial class CustomerService(CscDbContext db, SecureStore store, Storage
 
         customer.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
-        return OperationResult<CustomerDto>.Success(ToDto((await Load(id, ct))!));
+        return OperationResult<CustomerDto>.Success(await ToDtoAsync((await Load(id, ct))!, ct));
     }
 
     /// Shows the full Aadhaar number once, for filling a form; every call is logged.
@@ -151,6 +160,7 @@ public partial class CustomerService(CscDbContext db, SecureStore store, Storage
         if (fullAadhaar is not null)
         {
             customer.AadhaarEncrypted = store.ProtectAadhaar(fullAadhaar);
+            customer.AadhaarHash = store.AadhaarLookupCode(fullAadhaar);
             SetField(customer, K.AadhaarLast4, fullAadhaar[^4..], now, isNew);
         }
         var last4 = customer.Fields.FirstOrDefault(f => f.Key == K.AadhaarLast4)?.Value;
@@ -227,6 +237,19 @@ public partial class CustomerService(CscDbContext db, SecureStore store, Storage
 
     private Task<Customer?> Load(Guid id, CancellationToken ct) =>
         db.Customers.AsNoTracking().Include(c => c.Fields).Include(c => c.Documents).FirstOrDefaultAsync(c => c.Id == id, ct);
+
+    private async Task<CustomerDto> ToDtoAsync(Customer c, CancellationToken ct) =>
+        ToDto(c) with { AadhaarMasked = display is null ? c.AadhaarMasked : await display.ShowAsync(c.AadhaarEncrypted, c.AadhaarMasked, ct) };
+
+    private async Task<List<CustomerListItem>> ShowListAsync(
+        IEnumerable<(Guid Id, string Name, string? Mobile, string? Dob, string? Masked, byte[]? Encrypted, DateTimeOffset Updated)> rows, CancellationToken ct)
+    {
+        var list = new List<CustomerListItem>();
+        foreach (var r in rows)
+            list.Add(new CustomerListItem(r.Id, r.Name, r.Mobile, r.Dob,
+                display is null ? r.Masked : await display.ShowAsync(r.Encrypted, r.Masked, ct), r.Updated));
+        return list;
+    }
 
     private static CustomerDto ToDto(Customer c) => new(
         c.Id, c.DisplayName, c.Mobile, c.DateOfBirth, c.AadhaarMasked, c.AadhaarEncrypted is not null,

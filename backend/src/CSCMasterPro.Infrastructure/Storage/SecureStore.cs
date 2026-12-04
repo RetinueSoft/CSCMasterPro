@@ -13,6 +13,7 @@ public class SecureStore
     private readonly IDataProtector _files;
     private readonly IDataProtector _secrets;
     private readonly string _documentsFolder;
+    private readonly byte[] _lookupKey;
 
     public SecureStore(IDataProtectionProvider provider, StorageOptions options)
     {
@@ -21,6 +22,25 @@ public class SecureStore
         _secrets = provider.CreateProtector("CSCMasterPro.Secrets.v1");
         _documentsFolder = Path.Combine(options.Root, "documents");
         Directory.CreateDirectory(_documentsFolder);
+        _lookupKey = LoadOrCreateLookupKey(Path.Combine(options.Root, "keys", "aadhaar-lookup.key"));
+    }
+
+    /// Keyed one-way code of an Aadhaar number (HMAC-SHA256), stored next to the encrypted
+    /// number so customers and applications can be found by the full number without
+    /// decrypting every row. The key lives with the other keys (back it up with them).
+    public string AadhaarLookupCode(string number)
+    {
+        var digits = number.Replace(" ", "");
+        return Convert.ToHexString(System.Security.Cryptography.HMACSHA256.HashData(_lookupKey, Encoding.ASCII.GetBytes(digits)));
+    }
+
+    private static byte[] LoadOrCreateLookupKey(string path)
+    {
+        if (File.Exists(path)) return File.ReadAllBytes(path);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+        File.WriteAllBytes(path, key);
+        return key;
     }
 
     public byte[] ProtectAadhaar(string number) => _aadhaar.Protect(Encoding.ASCII.GetBytes(number));

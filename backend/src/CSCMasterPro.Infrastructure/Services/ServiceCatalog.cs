@@ -33,8 +33,9 @@ public static class ServiceCatalog
     private static DocumentRequirement RationCard => new("ration_card", "Family / ration card (smart card)", Whose: O.Family, FrontAndBack: true);
     private static DocumentRequirement Photo => new("photo", "Photo", "Passport size, recent");
     private static DocumentRequirement Signature => new("signature", "Signature", "On white paper");
+    // Signed after the form is filled: asked for just before payment.
     private static DocumentRequirement SelfDeclaration(string what, string whose = O.Applicant) =>
-        new("self_declaration", $"Self declaration - {what}", "Signed", Whose: whose);
+        new("self_declaration", $"Self declaration - {what}", "Signed", Whose: whose, Stage: DocumentStages.BeforePayment);
     private static DocumentRequirement AgeProof => new("age_proof", "Age proof", "Birth certificate, school TC or 10th mark sheet");
     private static DocumentRequirement BankPassbook => new("bank_passbook", "Bank passbook (first page)", "For the pension amount");
     private static DocumentRequirement IncomeDeclaration => new("income_declaration", "Income declaration / income certificate", Whose: O.Family);

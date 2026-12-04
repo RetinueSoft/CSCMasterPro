@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../application/providers.dart';
 import '../../core_engine/models.dart';
@@ -22,6 +23,20 @@ class _ServiceScreenState extends ConsumerState<ServiceScreen> {
   RequirementsResult? _requirements;
   String? _error;
   bool _loading = false;
+  bool _starting = false;
+
+  /// Creates the application with these answers and opens its upload screen.
+  Future<void> _start() async {
+    setState(() => _starting = true);
+    try {
+      final app = await ref.read(applicationRepositoryProvider).create(widget.serviceKey, _answers);
+      if (mounted) context.pushReplacement('/applications/${app.id}');
+    } catch (e) {
+      if (mounted) showMessage(context, '$e', error: true);
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
+  }
 
   @override
   void initState() {
@@ -144,9 +159,13 @@ class _ServiceScreenState extends ConsumerState<ServiceScreen> {
                   leading: Icon(d.optional ? Icons.description_outlined : Icons.description,
                       color: d.optional ? Colors.grey : theme.colorScheme.primary),
                   title: Text(d.name + (d.optional ? '  (if available)' : '')),
-                  subtitle: d.note == null && !d.frontAndBack
+                  subtitle: d.note == null && !d.frontAndBack && d.stage == 'start'
                       ? null
-                      : Text([if (d.frontAndBack) 'Front and back', if (d.note != null) d.note!].join('  ·  ')),
+                      : Text([
+                          if (d.stage == 'before_payment') 'Asked before payment',
+                          if (d.frontAndBack) 'Front and back',
+                          if (d.note != null) d.note!,
+                        ].join('  ·  ')),
                   trailing: d.frontAndBack ? const Tooltip(message: 'Both sides needed', child: Icon(Icons.flip)) : null,
                 ),
             ],
@@ -161,11 +180,11 @@ class _ServiceScreenState extends ConsumerState<ServiceScreen> {
       Align(
         alignment: Alignment.centerRight,
         child: Tooltip(
-          message: 'Next step being built: upload each document into its slot',
+          message: allAnswered ? 'Start the application and upload each document' : 'Answer the questions first',
           child: FilledButton.icon(
-            onPressed: null,
+            onPressed: !allAnswered || _starting ? null : _start,
             icon: const Icon(Icons.upload_file),
-            label: const Text('Upload documents'),
+            label: Text(_starting ? 'Starting…' : 'Upload documents'),
           ),
         ),
       ),

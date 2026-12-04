@@ -5,8 +5,22 @@ namespace CSCMasterPro.Infrastructure.Documents.Parsers;
 
 public static partial class TextTools
 {
+    /// Removes the invisible zero-width characters Tesseract puts after Tamil words, which
+    /// would stop labels like "குடும்பத் தலைவரின் பெயர்" from matching.
+    public static string Normalize(string text) =>
+        text.Replace("‌", "").Replace("‍", "").Replace("﻿", "").Replace("​", "");
+
+    /// A date even when OCR dropped a separator: "1005/1993" -> 1993-05-10.
+    public static string? LenientDate(string s) =>
+        FirstDate(s) ?? (LenientDateRegex().Match(s) is { Success: true } m
+            ? NormalizeDate($"{m.Groups[1].Value}/{m.Groups[2].Value}/{m.Groups[3].Value}")
+            : null);
+
+    [GeneratedRegex(@"(?<!\d)(\d{2})(\d{2})\s?[/\-.]\s?((?:19|20)\d{2})(?!\d)")]
+    private static partial Regex LenientDateRegex();
+
     public static List<string> Lines(string text) =>
-        text.Split('\n').Select(l => Regex.Replace(l, @"\s+", " ").Trim()).Where(l => l.Length > 0).ToList();
+        Normalize(text).Split('\n').Select(l => Regex.Replace(l, @"\s+", " ").Trim()).Where(l => l.Length > 0).ToList();
 
     public static bool HasTamil(string s) => s.Any(c => c is >= '஀' and <= '௿');
 

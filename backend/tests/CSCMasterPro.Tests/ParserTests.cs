@@ -99,7 +99,11 @@ public class ParserTests
         var d = DocumentParsers.Parse(text, 0.9f);
         Assert.Equal("Murugan", Value(d, "father.name.en"));
         Assert.Equal("636001", Value(d, "address.pincode"));
-        Assert.StartsWith("12, Gandhi Street", Value(d, "address.full"));
+        Assert.Equal("12", Value(d, "address.door"));
+        Assert.Equal("Gandhi Street", Value(d, "address.street"));
+        Assert.Equal("Near Temple", Value(d, "address.city"));
+        Assert.Equal("Salem", Value(d, "address.district"));
+        Assert.Equal("Tamil Nadu", Value(d, "address.state"));
     }
 
     [Fact]
@@ -137,5 +141,32 @@ public class ParserTests
         var number = TestHost.MakeAadhaar("45678901234");
         var masked = DocumentIntakeService.MaskAadhaarNumbers($"No: {number[..4]} {number[4..8]} {number[8..]} PIN 636001");
         Assert.Equal($"No: XXXX XXXX {number[^4..]} PIN 636001", masked);
+    }
+}
+
+public class SlotHintTests : IDisposable
+{
+    private readonly TestHost _host = new();
+    public void Dispose() => _host.Dispose();
+
+    [Fact]
+    public async Task Unclear_image_in_the_aadhaar_slot_is_read_as_aadhaar_with_qr_advice()
+    {
+        await using var db = _host.NewDb();
+        // Noisy OCR like a compressed WhatsApp photo of an Aadhaar back: no keywords, but a pincode.
+        var intake = new DocumentIntakeService(db, _host.Store, new FakeOcr("~~ xx 12 Gandhi St | Salem - 636001 ~~", 0.4f),
+            new AadhaarSecureQrDecoder(), _host.Storage);
+        using var bmp = new SkiaSharp.SKBitmap(300, 200);
+        using (var c = new SkiaSharp.SKCanvas(bmp)) c.Clear(SkiaSharp.SKColors.White);
+        var png = SkiaSharp.SKImage.FromBitmap(bmp).Encode(SkiaSharp.SKEncodedImageFormat.Png, 100).ToArray();
+
+        var plain = (await intake.ScanAsync(png, "x.png", "image/png", _host.UserId, default)).Value!;
+        Assert.Equal(DocumentType.Unknown, plain.DocumentType);
+
+        var hinted = (await intake.ScanAsync(png, "x.png", "image/png", _host.UserId, default, DocumentType.AadhaarCard)).Value!;
+        Assert.Equal(DocumentType.AadhaarCard, hinted.DocumentType);
+        Assert.Contains(hinted.Warnings, w => w.Contains("QR code could not be read"));
+        Assert.Contains(hinted.Fields, f => f.Key == "address.pincode" && f.Value == "636001");
+        Assert.DoesNotContain(hinted.Warnings, w => w.Contains("Could not tell which card"));
     }
 }

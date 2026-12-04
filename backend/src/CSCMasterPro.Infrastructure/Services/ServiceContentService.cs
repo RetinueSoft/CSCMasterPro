@@ -47,7 +47,7 @@ public class ServiceContentService(CscDbContext db)
             questions.Select(q => new ServiceQuestion(q.Key, q.Text,
                 q.Options.OrderBy(o => o.SortOrder).Select(o => new AnswerOption(o.Value, o.Label)).ToList())).ToList(),
             documents.Select(d => new DocumentRequirement(d.Key, d.Name, d.Note, d.Optional, d.WhenQuestionKey,
-                d.WhenQuestionKey is null ? null : d.WhenAnswers, d.Whose, d.FrontAndBack)).ToList());
+                d.WhenQuestionKey is null ? null : d.WhenAnswers, d.Whose, d.FrontAndBack, d.Stage)).ToList());
     }
 
     public async Task<OperationResult<ServiceDefinition>> GetDefinitionAsync(string key, CancellationToken ct)
@@ -89,7 +89,8 @@ public class ServiceContentService(CscDbContext db)
     {
         var questionCounts = await db.ServiceQuestions.Where(q => keys.Contains(q.ServiceKey))
             .GroupBy(q => q.ServiceKey).Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.Count, ct);
-        var alwaysDocs = await db.ServiceDocuments.Where(d => keys.Contains(d.ServiceKey) && d.WhenQuestionKey == null && !d.Optional)
+        var alwaysDocs = await db.ServiceDocuments.Where(d => keys.Contains(d.ServiceKey) && d.WhenQuestionKey == null && !d.Optional
+                                                              && d.Stage == DocumentStages.Start)
             .GroupBy(d => d.ServiceKey).Select(g => new { g.Key, Count = g.Count() }).ToDictionaryAsync(x => x.Key, x => x.Count, ct);
         var verified = await db.ServiceSettings.Where(s => keys.Contains(s.ServiceKey) && s.IsVerified).Select(s => s.ServiceKey).ToListAsync(ct);
 
@@ -158,7 +159,7 @@ public class ServiceContentService(CscDbContext db)
             db.ServiceDocuments.Add(new ServiceDocumentRow
             {
                 Id = Guid.NewGuid(), ServiceKey = serviceKey, Key = d.Key, Name = d.Name, Note = d.Note, Whose = d.Whose,
-                Optional = d.Optional, FrontAndBack = d.FrontAndBack, WhenQuestionKey = d.WhenQuestion, WhenAnswers = (d.WhenAnswers ?? []).ToList(), SortOrder = i,
+                Optional = d.Optional, FrontAndBack = d.FrontAndBack, Stage = d.Stage, WhenQuestionKey = d.WhenQuestion, WhenAnswers = (d.WhenAnswers ?? []).ToList(), SortOrder = i,
             });
         }
     }

@@ -28,6 +28,7 @@ public static class DocumentParsers
 
     public static ParsedDocument Parse(string text, float ocrConfidence)
     {
+        text = TextTools.Normalize(text);
         var best = All.Select(p => (parser: p, score: p.Score(text))).MaxBy(x => x.score);
         return best.score > 0 ? best.parser.Parse(text, ocrConfidence) : new ParsedDocument(DocumentType.Unknown, []);
     }
@@ -152,32 +153,64 @@ public partial class AadhaarTextParser : IDocumentParser
         }
         fields.Add(K.Gender, TextTools.Gender(text), ocr * 0.9f);
 
-        // Back side: English address after "Address:", up to the pincode.
-        var addressStart = lines.FindIndex(l => l.StartsWith("Address", StringComparison.OrdinalIgnoreCase));
-        if (addressStart >= 0)
-        {
-            var parts = new List<string>();
-            for (var i = addressStart; i < lines.Count && parts.Count < 6; i++)
-            {
-                var line = i == addressStart ? lines[i][7..].Trim(' ', ':') : lines[i];
-                if (TextTools.HasTamil(line)) continue;
-                if (line.Length > 0) parts.Add(line);
-                if (TextTools.Pincode(line) is not null) break;
-            }
-            var address = string.Join(", ", parts);
-            var careOf = CareOf().Match(address);
-            if (careOf.Success)
-            {
-                var person = TextTools.CleanName(careOf.Groups[2].Value);
-                fields.Add(K.CareOf, $"{careOf.Groups[1].Value.ToUpperInvariant()}/O {person}", ocr * 0.7f);
-                if (careOf.Groups[1].Value.ToUpperInvariant() is "S" or "D") fields.Add(K.FatherNameEn, person, ocr * 0.7f);
-                if (careOf.Groups[1].Value.ToUpperInvariant() == "W") fields.Add(K.SpouseNameEn, person, ocr * 0.7f);
-                address = address[(careOf.Index + careOf.Length)..].Trim(' ', ',');
-            }
-            fields.Add(K.AddressFull, address, ocr * 0.6f);
-            fields.Add(K.AddressPincode, TextTools.Pincode(address), ocr * 0.85f);
-        }
+        // Back side: the English block ("Address: S/O: …, … - 613001") and the Tamil block
+        // ("முகவரி: S/O: …"), each split into lines / city / state / pincode.
+        var english = AddressBlock(lines, AddressEn(), tamil: false);
+        var tamilBlock = AddressBlock(lines, AddressTa(), tamil: true);
+        if (english is not null) AddAddress(fields, AddressSplitter.Split(english), tamil: false, ocr);
+        if (tamilBlock is not null) AddAddress(fields, AddressSplitter.Split(tamilBlock), tamil: true, ocr);
+        // No address block found (unclear photo): a 6-digit pincode anywhere is still useful.
+        fields.Add(K.AddressPincode, TextTools.Pincode(text), ocr * 0.6f);
         return new ParsedDocument(Type, fields, number);
+    }
+
+    /// Lines from the label up to the pincode (at most 7). In the English block, lines that
+    /// are mostly Tamil are skipped, and the other way round.
+    internal static string? AddressBlock(IReadOnlyList<string> lines, Regex label, bool tamil)
+    {
+        var start = -1;
+        for (var i = 0; i < lines.Count && start < 0; i++) if (label.IsMatch(lines[i])) start = i;
+        if (start < 0) return null;
+        var parts = new List<string>();
+        for (var i = start; i < lines.Count && parts.Count < 7; i++)
+        {
+            var line = i == start ? label.Replace(lines[i], "", 1).Trim(' ', ':', '.') : lines[i];
+            if (line.Length == 0) continue;
+            var tamilShare = line.Count(c => c is >= '஀' and <= '௿') / (double)Math.Max(1, line.Count(char.IsLetter));
+            if (tamil ? tamilShare < 0.3 && !CareOfStart().IsMatch(line) && TextTools.Pincode(line) is null
+                      : tamilShare > 0.5) continue;
+            parts.Add(line);
+            if (TextTools.Pincode(line) is not null) break;
+        }
+        return parts.Count == 0 ? null : string.Join(", ", parts);
+    }
+
+    /// Puts a split address into door no / street / city / district / state / pincode
+    /// (English or Tamil boxes), and the "care of" person into father / husband
+    /// (S/O, D/O → father; W/O → husband).
+    internal static void AddAddress(List<ExtractedField> fields, SplitAddress a, bool tamil, float ocr)
+    {
+        fields.Add(tamil ? K.AddressTaDoor : K.AddressDoor, a.Door, ocr * 0.75f);
+        fields.Add(tamil ? K.AddressTaStreet : K.AddressStreet, a.Street, ocr * 0.7f);
+        fields.Add(tamil ? K.AddressTaCity : K.AddressCity, a.City, ocr * 0.7f);
+        fields.Add(tamil ? K.AddressTaDistrict : K.AddressDistrict, a.District, ocr * 0.75f);
+        fields.Add(tamil ? K.AddressTaState : K.AddressState, a.State, ocr * 0.8f);
+        fields.Add(tamil ? K.AddressTaPincode : K.AddressPincode, a.Pincode, ocr * 0.85f);
+        if (a.RelatedName is { Length: > 1 } person)
+        {
+            if (!tamil) fields.Add(K.CareOf, $"{a.Relation}/O {person}", ocr * 0.7f);
+            switch (a.Relation)
+            {
+                case "S" or "D":
+                    fields.Add(tamil ? K.FatherNameTa : K.FatherNameEn, person, ocr * 0.7f);
+                    fields.Add(tamil ? K.FatherOrHusbandTa : K.FatherOrHusbandEn, person, ocr * 0.7f);
+                    break;
+                case "W":
+                    if (!tamil) fields.Add(K.SpouseNameEn, person, ocr * 0.7f);
+                    fields.Add(tamil ? K.FatherOrHusbandTa : K.FatherOrHusbandEn, person, ocr * 0.7f);
+                    break;
+            }
+        }
     }
 
     /// The first Verhoeff-valid 12-digit number that is not part of a 16-digit VID.
@@ -199,6 +232,17 @@ public partial class AadhaarTextParser : IDocumentParser
 
     [GeneratedRegex(@"\b([SDWC])\s*/\s*O\s*:?\s*([A-Za-z .]+?)(?:,|$)", RegexOptions.IgnoreCase)]
     private static partial Regex CareOf();
+
+    // "Address:" (OCR sometimes reads it as "Adress" / "Addrass").
+    // A few stray characters may come before the label ("உ Address:").
+    [GeneratedRegex(@"^.{0,4}?\bA[dc]{1,2}r[ae]s+\b\W*", RegexOptions.IgnoreCase)]
+    internal static partial Regex AddressEn();
+
+    [GeneratedRegex(@"^.{0,4}?முகவரி\W*")]
+    internal static partial Regex AddressTa();
+
+    [GeneratedRegex(@"^\s*[SDWC]\s*/\s*O\b", RegexOptions.IgnoreCase)]
+    private static partial Regex CareOfStart();
 }
 
 public partial class VoterIdParser : IDocumentParser
@@ -277,29 +321,111 @@ public partial class RationCardParser : IDocumentParser
         return score;
     }
 
+    /// TN smart family card front: குடும்பத் தலைவரின் பெயர் (head of family) /
+    /// தந்தை / கணவரின் பெயர் (father / husband) / பிறந்த தேதி (date of birth) / முகவரி
+    /// (address, several lines down to the pincode); the 12-digit card number under NPHH/PHH.
     public ParsedDocument Parse(string text, float ocr)
     {
         var lines = TextTools.Lines(text);
         var fields = new List<ExtractedField>();
-        var cardNo = TextTools.ValueAfterLabel(lines, CardLabel());
-        if (cardNo is not null && CardNumber().Match(cardNo) is { Success: true } m)
-            fields.Add(K.RationCardNo, m.Value.Replace(" ", ""), ocr * 0.75f);
 
-        var head = TextTools.ValueAfterLabel(lines, HeadLabel());
-        if (head is not null)
-        {
-            if (TextTools.HasTamil(head)) fields.Add(K.NameTa, TextTools.CleanName(head), ocr * 0.5f);
-            else if (TextTools.LooksLikeEnglishName(head)) fields.Add(K.NameEn, TextTools.CleanName(head), ocr * 0.6f);
-        }
+        var cardNo = TextTools.ValueAfterLabel(lines, CardLabel()) is { } labelled && CardNumber().Match(labelled) is { Success: true } m
+            ? m.Value.Replace(" ", "")
+            : TnCardNumber().Match(text) is { Success: true } tn ? tn.Value : null;
+        fields.Add(K.RationCardNo, cardNo, ocr * 0.75f);
+        fields.Add(K.RationCardType, CardType().Match(text) is { Success: true } type ? type.Value.ToUpperInvariant() : null, ocr * 0.8f);
 
-        var address = TextTools.ValueAfterLabel(lines, AddressLabel());
-        if (address is not null)
-        {
-            fields.Add(K.AddressFull, address, ocr * 0.5f);
-            fields.Add(K.AddressPincode, TextTools.Pincode(address), ocr * 0.7f);
-        }
+        // Father / husband first: its label also contains "பெயர்", so the head label must not match it.
+        var relation = ValueAfter(lines, RelationLabel());
+        if (relation is not null) AddName(fields, relation, K.FatherOrHusbandTa, K.FatherOrHusbandEn, ocr);
+        var head = ValueAfter(lines, HeadLabel());
+        if (head is not null) AddName(fields, head, K.NameTa, K.NameEn, ocr);
+
+        if (ValueAfter(lines, DobLabel()) is { } dob) fields.Add(K.Dob, TextTools.LenientDate(dob), ocr * 0.8f);
+
+        var tamilAddress = AadhaarTextParser.AddressBlock(lines, AddressTaLabel(), tamil: true);
+        var englishAddress = AadhaarTextParser.AddressBlock(lines, AddressEnLabel(), tamil: false);
+        if (tamilAddress is not null) AadhaarTextParser.AddAddress(fields, AddressSplitter.Split(tamilAddress), tamil: true, ocr);
+        if (englishAddress is not null) AadhaarTextParser.AddAddress(fields, AddressSplitter.Split(englishAddress), tamil: false, ocr);
+        fields.Add(K.AddressPincode, TextTools.Pincode(text), ocr * 0.6f);
+
+        // Back side: the members under "குடும்ப உறுப்பினர்கள்" and "மொத்த எண்ணிக்கை - 3".
+        if (CountLabel().Match(text) is { Success: true } count) fields.Add(K.RationFamilyCount, count.Groups[1].Value, ocr * 0.85f);
+        var members = Members(lines);
+        for (var i = 0; i < members.Count && i < K.RationMembers.Length; i++)
+            fields.Add(K.RationMembers[i], members[i], ocr * 0.6f);
         return new ParsedDocument(Type, fields);
     }
+
+    /// Member names on the back: Tamil lines from the members heading down to the notes.
+    /// The card prints an e-services menu beside the names ("பெயர் சேர்த்தல் / நீக்கல்",
+    /// "விற்பனை விவரங்கள்" …) that OCR puts on the same lines; it is cut off, as are the
+    /// department banner and one-letter OCR noise from the icons.
+    internal static List<string> Members(IReadOnlyList<string> lines)
+    {
+        var start = -1;
+        for (var i = 0; i < lines.Count && start < 0; i++) if (MembersLabel().IsMatch(lines[i])) start = i;
+        var names = new List<string>();
+        if (start < 0) return names;
+        for (var i = start + 1; i < lines.Count; i++)
+        {
+            var line = lines[i];
+            if (MembersEnd().IsMatch(line)) break;
+            if (Banner().IsMatch(line)) continue;
+            var cut = MenuItem().Match(line);
+            if (cut.Success) line = line[..cut.Index];
+            var words = line.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                .Select(w => w.Trim('.', ',', ':', '|', '-', '_', '"', '\''))
+                .Where(w => w.Length > 2 && w.All(c => c is >= '஀' and <= '௿'))
+                .ToList();
+            if (words.Count == 0) continue;
+            var name = string.Join(' ', words);
+            if (!names.Contains(name)) names.Add(name);
+        }
+        return names;
+    }
+
+    /// Text after "label :" on the same line, or the next line when the label stands alone.
+    private static string? ValueAfter(List<string> lines, Regex label)
+    {
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var m = label.Match(lines[i]);
+            if (!m.Success) continue;
+            var rest = lines[i][(m.Index + m.Length)..].Trim(' ', ':', ';', '-', '.', '|');
+            if (rest.Length >= 2) return rest;
+            return i + 1 < lines.Count ? lines[i + 1].Trim(' ', ':', ';', '-', '.', '|') : null;
+        }
+        return null;
+    }
+
+    private static void AddName(List<ExtractedField> fields, string value, string tamilKey, string englishKey, float ocr)
+    {
+        var name = TextTools.CleanName(value);
+        if (TextTools.HasTamil(name)) fields.Add(tamilKey, name, ocr * 0.6f);
+        else if (TextTools.LooksLikeEnglishName(name)) fields.Add(englishKey, name, ocr * 0.65f);
+    }
+
+    // TN card types (the codes printed on the smart card front).
+    [GeneratedRegex(@"\b(?:PHH-AAY|NPHH-NC|NPHH-S|NPHH|PHH|AAY)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex CardType();
+
+    [GeneratedRegex(@"மொத்த\s*எண்ணிக்கை\D{0,6}(\d{1,2})")]
+    private static partial Regex CountLabel();
+
+    [GeneratedRegex(@"குடும்ப\s*உறுப்பினர்")]
+    private static partial Regex MembersLabel();
+
+    [GeneratedRegex(@"குறிப்பு|மொத்த\s*எண்ணிக்கை|காணாமல்")]
+    private static partial Regex MembersEnd();
+
+    // The department banner (Tamil and English) printed across the back.
+    [GeneratedRegex(@"GOVERNMENT|CONSUMER|SUPPLIES|TAMIL\s*NADU|TRASLIADU|உணவ|பாதுகாப்பு|பாதுனாப்பு|பாறுகாப்பு|நுகர்வோர்|துகர்வேனர்", RegexOptions.IgnoreCase)]
+    private static partial Regex Banner();
+
+    // The e-services menu beside the member list.
+    [GeneratedRegex(@"\S{0,2}\s*(?:பெயர்\s*சேர்த்தல்|சேர்த்தல்|நீக்கல்|விற்பனை\s*விவரங்கள்|புகார்|கருத்து\s*பதிவு|பிற\s*தகவல்கள்)")]
+    private static partial Regex MenuItem();
 
     [GeneratedRegex(@"Card\s*No|அட்டை\s*எண்", RegexOptions.IgnoreCase)]
     private static partial Regex CardLabel();
@@ -307,9 +433,22 @@ public partial class RationCardParser : IDocumentParser
     [GeneratedRegex(@"[0-9A-Z]{2,4}\s?[0-9]{6,12}")]
     private static partial Regex CardNumber();
 
-    [GeneratedRegex(@"Head\s*of\s*(?:the\s*)?Family|குடும்பத்\s*தலைவர்", RegexOptions.IgnoreCase)]
+    // TN smart card numbers: 12 digits starting with the state code 33.
+    [GeneratedRegex(@"(?<!\d)33\d{10}(?!\d)")]
+    private static partial Regex TnCardNumber();
+
+    [GeneratedRegex(@"Head\s*of\s*(?:the\s*)?Family\W*(?:Name)?|குடும்பத்\s*தலைவரின்\s*\S?ெயர்|குடும்பத்\s*தலைவர்", RegexOptions.IgnoreCase)]
     private static partial Regex HeadLabel();
 
-    [GeneratedRegex(@"^Address|^முகவரி", RegexOptions.IgnoreCase)]
-    private static partial Regex AddressLabel();
+    [GeneratedRegex(@"தந்தை\s*/?\s*கணவரின்\s*\S?ெயர்|Father\s*/\s*Husband\W*Name", RegexOptions.IgnoreCase)]
+    private static partial Regex RelationLabel();
+
+    [GeneratedRegex(@"பிறந்த\s*தேதி|Date\s*of\s*Birth", RegexOptions.IgnoreCase)]
+    private static partial Regex DobLabel();
+
+    [GeneratedRegex(@"^\W*முகவரி\W*")]
+    private static partial Regex AddressTaLabel();
+
+    [GeneratedRegex(@"^\W*Address\W*", RegexOptions.IgnoreCase)]
+    private static partial Regex AddressEnLabel();
 }

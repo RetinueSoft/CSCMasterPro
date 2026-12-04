@@ -7,13 +7,16 @@ public static class ImageTools
 {
     /// Decodes JPEG/PNG/WebP/BMP and applies the camera's EXIF rotation so phone
     /// photos are upright. Returns null if the bytes are not an image.
-    public static SKBitmap? Load(byte[] bytes)
+    /// applyExif false: the pixels as stored (as the app's viewer shows them, since it
+    /// ignores the EXIF rotation).
+    public static SKBitmap? Load(byte[] bytes, bool applyExif = true)
     {
         using var data = SKData.CreateCopy(bytes);
         using var codec = SKCodec.Create(data);
         if (codec is null) return null;
         var bitmap = SKBitmap.Decode(codec);
         if (bitmap is null) return null;
+        if (!applyExif) return bitmap;
         return codec.EncodedOrigin switch
         {
             SKEncodedOrigin.BottomRight => Rotate(bitmap, 180),
@@ -21,6 +24,15 @@ public static class ImageTools
             SKEncodedOrigin.LeftBottom => Rotate(bitmap, 270),
             _ => bitmap,
         };
+    }
+
+    /// True when the photo carries an EXIF "turn me" tag (phone photos, some WhatsApp
+    /// images). Such files are stored turned, so every viewer shows them the same way.
+    public static bool HasExifTurn(byte[] bytes)
+    {
+        using var data = SKData.CreateCopy(bytes);
+        using var codec = SKCodec.Create(data);
+        return codec is not null && codec.EncodedOrigin is not (SKEncodedOrigin.TopLeft or SKEncodedOrigin.Default);
     }
 
     public static SKBitmap Rotate(SKBitmap source, int degrees)
@@ -62,7 +74,8 @@ public static class ImageTools
 
     /// PNG for OCR: grayscale, scaled so text is large enough for Tesseract
     /// (ID cards photographed small are scaled up to about 2000 px wide).
-    public static byte[] PrepareForOcr(SKBitmap source)
+    /// threshold: plain black and white (helps printed cards with a coloured background).
+    public static byte[] PrepareForOcr(SKBitmap source, bool threshold = false)
     {
         var scale = source.Width < 1600 ? 2000.0 / source.Width : source.Width > 3500 ? 3000.0 / source.Width : 1.0;
         using var scaled = scale == 1.0 ? source.Copy() : Resize(source, scale);
@@ -81,6 +94,16 @@ public static class ImageTools
         {
             canvas.Clear(SKColors.White);
             canvas.DrawBitmap(scaled, 0, 0, paint);
+        }
+        if (threshold)
+        {
+            var px = gray.Pixels;
+            for (var i = 0; i < px.Length; i++)
+            {
+                var v = px[i].Red < 150 ? (byte)0 : (byte)255;
+                px[i] = new SKColor(v, v, v);
+            }
+            gray.Pixels = px;
         }
         using var image = SKImage.FromBitmap(gray);
         using var png = image.Encode(SKEncodedImageFormat.Png, 100);

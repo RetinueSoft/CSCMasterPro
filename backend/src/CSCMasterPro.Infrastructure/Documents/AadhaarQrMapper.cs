@@ -25,16 +25,8 @@ public static partial class AadhaarQrMapper
         Add(K.Dob, NormalizeQrDate(d.DateOfBirth));
         Add(K.Gender, d.Gender);
         AddCareOf(d.CareOf, Add);
-        Add(K.AddressDoor, d.House);
-        Add(K.AddressStreet, d.Street);
-        Add(K.AddressLandmark, d.Landmark);
-        Add(K.AddressLocality, d.Location);
-        Add(K.AddressVillage, d.VillageTownCity);
-        Add(K.AddressPostOffice, d.PostOffice);
-        Add(K.AddressTaluk, d.SubDistrict);
-        Add(K.AddressDistrict, d.District);
-        Add(K.AddressState, d.State);
-        Add(K.AddressPincode, d.Pincode);
+        AddAddress(d.House, d.Street, d.Landmark, d.Location, d.VillageTownCity, d.PostOffice, d.SubDistrict,
+            d.District, d.State, d.Pincode, Add);
         Add(K.AadhaarLast4, d.AadhaarLast4);
         return fields;
     }
@@ -67,21 +59,29 @@ public static partial class AadhaarQrMapper
         Add(K.Dob, A("dob") is { } dob ? NormalizeQrDate(dob) : null);
         Add(K.Gender, A("gender") is { Length: > 0 } g ? g[..1].ToUpperInvariant() : null);
         AddCareOf(A("co"), Add);
-        Add(K.AddressDoor, A("house"));
-        Add(K.AddressStreet, A("street"));
-        Add(K.AddressLandmark, A("lm"));
-        Add(K.AddressLocality, A("loc"));
-        Add(K.AddressVillage, A("vtc"));
-        Add(K.AddressPostOffice, A("po"));
-        Add(K.AddressTaluk, A("subdist"));
-        Add(K.AddressDistrict, A("dist"));
-        Add(K.AddressState, A("state"));
-        Add(K.AddressPincode, A("pc"));
+        AddAddress(A("house"), A("street"), A("lm"), A("loc"), A("vtc"), A("po"), A("subdist"),
+            A("dist"), A("state"), A("pc"), Add);
 
         var uid = A("uid");
         var number = uid is not null && Verhoeff.IsValidAadhaar(uid) ? uid : null;
         if (number is not null) Add(K.AadhaarLast4, number[^4..]);
         return (fields, number);
+    }
+
+    /// The QR's address parts as door no / street / city / district / state / pincode:
+    /// street, landmark and locality make the street; the village / town (else post office,
+    /// else sub-district) is the city.
+    private static void AddAddress(string? house, string? street, string? landmark, string? location, string? vtc,
+        string? postOffice, string? subDistrict, string? district, string? state, string? pincode,
+        Action<string, string?> add)
+    {
+        add(K.AddressDoor, house);
+        var streetParts = new[] { street, landmark, location }.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p!.Trim()).Distinct();
+        add(K.AddressStreet, string.Join(", ", streetParts));
+        add(K.AddressCity, new[] { vtc, postOffice, subDistrict }.FirstOrDefault(p => !string.IsNullOrWhiteSpace(p)));
+        add(K.AddressDistrict, district);
+        add(K.AddressState, state);
+        add(K.AddressPincode, pincode);
     }
 
     private static void AddCareOf(string? careOf, Action<string, string?> add)

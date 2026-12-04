@@ -1,0 +1,77 @@
+using CSCMasterPro.Domain.Common;
+using CSCMasterPro.Domain.Dtos;
+using CSCMasterPro.Domain.Entities;
+using CSCMasterPro.Infrastructure.Applications;
+using CSCMasterPro.Infrastructure.Documents;
+
+namespace CSCMasterPro.Api.Endpoints;
+
+public static class ApplicationEndpoints
+{
+    /// Aadhaar: empty = use the number read from the uploaded Aadhaar.
+    public record CanSearchRequest(string? Aadhaar);
+    public record CanSelectRequest(int Index);
+    /// Quarter turns clockwise, as the operator turned the picture on screen.
+    public record RereadRequest(int QuarterTurns);
+
+    public static void MapApplicationEndpoints(this IEndpointRouteBuilder app)
+    {
+        var group = app.MapGroup("/api/applications").RequireAuthorization();
+
+        group.MapGet("/", async (ApplicationService s, CancellationToken ct) => Results.Ok(await s.ListAsync(ct)));
+
+        group.MapPost("/", async (CreateApplicationRequest r, HttpContext http, ApplicationService s, CancellationToken ct) =>
+            (await s.CreateAsync(r, http.User.UserId(), ct)).ToHttpResult());
+
+        group.MapGet("/{id:guid}", async (Guid id, ApplicationService s, CancellationToken ct) =>
+            (await s.GetAsync(id, ct)).ToHttpResult());
+
+        // One file into one slot; side = single / front / back.
+        group.MapPost("/{id:guid}/documents/{documentKey}/{side}", async (
+            Guid id, string documentKey, DocumentSide side, IFormFile file, HttpContext http, ApplicationService s, CancellationToken ct) =>
+        {
+            if (file.Length > DocumentIntakeService.MaxBytes)
+                return Results.BadRequest(new { error = "The file is larger than 15 MB." });
+            using var memory = new MemoryStream();
+            await file.CopyToAsync(memory, ct);
+            return (await s.UploadAsync(id, documentKey, side, memory.ToArray(), file.FileName, file.ContentType,
+                http.User.UserId(), ct)).ToHttpResult();
+        }).DisableAntiforgery();
+
+        group.MapDelete("/{id:guid}/documents/{documentKey}/{side}", async (
+            Guid id, string documentKey, DocumentSide side, ApplicationService s, CancellationToken ct) =>
+            (await s.RemoveAsync(id, documentKey, side, ct)).ToHttpResult());
+
+        // CAN step on the portal: search by Aadhaar, pick a row, or register a new CAN.
+        group.MapPost("/{id:guid}/can/search", async (Guid id, CanSearchRequest r, HttpContext http, CanStepService s, CancellationToken ct) =>
+            (await s.SearchAsync(id, r.Aadhaar, http.User.UserId(), ct)).ToHttpResult());
+        group.MapPost("/{id:guid}/can/select", async (Guid id, CanSelectRequest r, CanStepService s, CancellationToken ct) =>
+            (await s.SelectAsync(id, r.Index, ct)).ToHttpResult());
+        group.MapPost("/{id:guid}/can/register", async (CanStepService s, CancellationToken ct) =>
+            (await s.RegisterAsync(ct)).ToHttpResult());
+
+        // The operator's corrections to what was read from one upload.
+        group.MapPut("/{id:guid}/files/{jobDocumentId:guid}/fields", async (
+            Guid id, Guid jobDocumentId, CorrectFieldsRequest r, HttpContext http, ApplicationService s, CancellationToken ct) =>
+            (await s.CorrectFieldsAsync(id, jobDocumentId, r, http.User.UserId(), ct)).ToHttpResult());
+
+        // Read one upload again after the operator turned it upright.
+        group.MapPost("/{id:guid}/files/{jobDocumentId:guid}/reread", async (
+            Guid id, Guid jobDocumentId, RereadRequest r, ApplicationService s, CancellationToken ct) =>
+            (await s.RereadAsync(id, jobDocumentId, r.QuarterTurns, ct)).ToHttpResult());
+
+        // Show the full Aadhaar of one upload once (reason required, audited).
+        group.MapPost("/{id:guid}/files/{jobDocumentId:guid}/aadhaar/reveal", async (
+            Guid id, Guid jobDocumentId, RevealAadhaarRequest r, HttpContext http, ApplicationService s, CancellationToken ct) =>
+            (await s.RevealUploadAadhaarAsync(id, jobDocumentId, r.Reason, http.User.UserId(), ct)).ToHttpResult());
+
+        group.MapGet("/{id:guid}/files/{jobDocumentId:guid}", async (
+            Guid id, Guid jobDocumentId, HttpContext http, ApplicationService s, CancellationToken ct) =>
+        {
+            var result = await s.GetFileAsync(id, jobDocumentId, http.User.UserId(), ct);
+            if (result.Status != ResultStatus.Success) return result.ToHttpResult();
+            http.Response.Headers.CacheControl = "no-store";
+            return Results.File(result.Value.Content, result.Value.ContentType);
+        });
+    }
+}

@@ -13,12 +13,14 @@ public class CscDbContext(DbContextOptions<CscDbContext> options) : DbContext(op
     public DbSet<CustomerDocument> CustomerDocuments => Set<CustomerDocument>();
     public DbSet<Job> Jobs => Set<Job>();
     public DbSet<JobStatusChange> JobStatusChanges => Set<JobStatusChange>();
+    public DbSet<JobDocument> JobDocuments => Set<JobDocument>();
     public DbSet<ServiceType> ServiceTypes => Set<ServiceType>();
     public DbSet<FieldMap> FieldMaps => Set<FieldMap>();
     public DbSet<RexlOutbox> RexlOutbox => Set<RexlOutbox>();
     public DbSet<PortalAccount> PortalAccounts => Set<PortalAccount>();
     public DbSet<PaymentAccount> PaymentAccounts => Set<PaymentAccount>();
     public DbSet<ServiceSetting> ServiceSettings => Set<ServiceSetting>();
+    public DbSet<AppSetting> AppSettings => Set<AppSetting>();
     public DbSet<ServiceQuestionRow> ServiceQuestions => Set<ServiceQuestionRow>();
     public DbSet<QuestionOptionRow> QuestionOptions => Set<QuestionOptionRow>();
     public DbSet<ServiceDocumentRow> ServiceDocuments => Set<ServiceDocumentRow>();
@@ -47,6 +49,8 @@ public class CscDbContext(DbContextOptions<CscDbContext> options) : DbContext(op
             e.HasIndex(c => c.Mobile);
             e.HasIndex(c => c.DisplayName);
             e.HasIndex(c => new { c.AadhaarMasked, c.DateOfBirth });
+            e.Property(c => c.AadhaarHash).HasMaxLength(64);
+            e.HasIndex(c => c.AadhaarHash);
             e.HasMany(c => c.Fields).WithOne().HasForeignKey(f => f.CustomerId).OnDelete(DeleteBehavior.Cascade);
             e.HasMany(c => c.Relations).WithOne().HasForeignKey(r => r.CustomerId).OnDelete(DeleteBehavior.Cascade);
             e.HasMany(c => c.Documents).WithOne().HasForeignKey(d => d.CustomerId).OnDelete(DeleteBehavior.Restrict);
@@ -64,15 +68,19 @@ public class CscDbContext(DbContextOptions<CscDbContext> options) : DbContext(op
             e.Property(d => d.ContentType).HasMaxLength(100);
             e.Property(d => d.StoredFileName).HasMaxLength(100);
             e.HasIndex(d => d.DeleteAfter);
+            e.Property(d => d.AadhaarHash).HasMaxLength(64);
+            e.HasIndex(d => d.AadhaarHash);
         });
 
         b.Entity<Job>(e =>
         {
             e.Property(j => j.ServiceTypeKey).HasMaxLength(80);
+            e.Property(j => j.CanNumber).HasMaxLength(40);
             e.Property(j => j.ServiceCharge).HasPrecision(12, 2);
             e.Property(j => j.GovtFee).HasPrecision(12, 2);
             e.HasIndex(j => new { j.CustomerId, j.Status });
             e.HasMany(j => j.History).WithOne().HasForeignKey(h => h.JobId).OnDelete(DeleteBehavior.Cascade);
+            e.HasMany(j => j.Documents).WithOne().HasForeignKey(d => d.JobId).OnDelete(DeleteBehavior.Cascade);
         });
 
         b.Entity<ServiceType>(e =>
@@ -101,6 +109,19 @@ public class CscDbContext(DbContextOptions<CscDbContext> options) : DbContext(op
             e.Property(a => a.Ifsc).HasMaxLength(11);
             e.Property(a => a.NetBankingUserIdMasked).HasMaxLength(64);
             e.Property(a => a.UpiId).HasMaxLength(100);
+        });
+
+        b.Entity<JobDocument>(e =>
+        {
+            e.Property(d => d.DocumentKey).HasMaxLength(60);
+            e.HasIndex(d => new { d.JobId, d.DocumentKey, d.Side }).IsUnique();
+        });
+
+        b.Entity<AppSetting>(e =>
+        {
+            e.HasKey(s => s.Key);
+            e.Property(s => s.Key).HasMaxLength(60);
+            e.Property(s => s.Value).HasMaxLength(500);
         });
 
         b.Entity<ServiceSetting>(e =>
@@ -136,6 +157,7 @@ public class CscDbContext(DbContextOptions<CscDbContext> options) : DbContext(op
             e.Property(d => d.Note).HasMaxLength(300);
             e.Property(d => d.Whose).HasMaxLength(40);
             e.Property(d => d.WhenQuestionKey).HasMaxLength(60);
+            e.Property(d => d.Stage).HasMaxLength(20).HasDefaultValue("start");
             e.HasIndex(d => new { d.ServiceKey, d.Key }).IsUnique();
         });
 

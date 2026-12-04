@@ -23,6 +23,28 @@ namespace CSCMasterPro.Infrastructure.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("CSCMasterPro.Domain.Entities.AppSetting", b =>
+                {
+                    b.Property<string>("Key")
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UpdatedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Value")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.HasKey("Key");
+
+                    b.ToTable("AppSettings");
+                });
+
             modelBuilder.Entity("CSCMasterPro.Domain.Entities.AuditEntry", b =>
                 {
                     b.Property<Guid>("Id")
@@ -65,6 +87,10 @@ namespace CSCMasterPro.Infrastructure.Migrations
                     b.Property<byte[]>("AadhaarEncrypted")
                         .HasColumnType("bytea");
 
+                    b.Property<string>("AadhaarHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("AadhaarMasked")
                         .HasMaxLength(14)
                         .HasColumnType("character varying(14)");
@@ -93,6 +119,8 @@ namespace CSCMasterPro.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("AadhaarHash");
+
                     b.HasIndex("DisplayName");
 
                     b.HasIndex("Mobile");
@@ -107,6 +135,10 @@ namespace CSCMasterPro.Infrastructure.Migrations
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
+
+                    b.Property<string>("AadhaarHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<string>("ContentType")
                         .IsRequired()
@@ -145,6 +177,8 @@ namespace CSCMasterPro.Infrastructure.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("AadhaarHash");
 
                     b.HasIndex("CustomerId");
 
@@ -255,13 +289,24 @@ namespace CSCMasterPro.Infrastructure.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("AnswersJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
                     b.Property<string>("ApplicationNumber")
                         .HasColumnType("text");
+
+                    b.Property<string>("CanNumber")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<Guid>("CustomerId")
+                    b.Property<Guid>("CreatedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("CustomerId")
                         .HasColumnType("uuid");
 
                     b.Property<decimal>("GovtFee")
@@ -291,6 +336,51 @@ namespace CSCMasterPro.Infrastructure.Migrations
                     b.HasIndex("CustomerId", "Status");
 
                     b.ToTable("Jobs");
+                });
+
+            modelBuilder.Entity("CSCMasterPro.Domain.Entities.JobDocument", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("CustomerDocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("DocumentKey")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)");
+
+                    b.Property<string>("FieldsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("JobId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("OcrText")
+                        .HasColumnType("text");
+
+                    b.Property<int>("Side")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UploadedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UploadedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("WarningsJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("JobId", "DocumentKey", "Side")
+                        .IsUnique();
+
+                    b.ToTable("JobDocuments");
                 });
 
             modelBuilder.Entity("CSCMasterPro.Domain.Entities.JobStatusChange", b =>
@@ -544,6 +634,13 @@ namespace CSCMasterPro.Infrastructure.Migrations
                     b.Property<int>("SortOrder")
                         .HasColumnType("integer");
 
+                    b.Property<string>("Stage")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasDefaultValue("start");
+
                     b.PrimitiveCollection<List<string>>("WhenAnswers")
                         .IsRequired()
                         .HasColumnType("text[]");
@@ -723,6 +820,15 @@ namespace CSCMasterPro.Infrastructure.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("CSCMasterPro.Domain.Entities.JobDocument", b =>
+                {
+                    b.HasOne("CSCMasterPro.Domain.Entities.Job", null)
+                        .WithMany("Documents")
+                        .HasForeignKey("JobId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("CSCMasterPro.Domain.Entities.JobStatusChange", b =>
                 {
                     b.HasOne("CSCMasterPro.Domain.Entities.Job", null)
@@ -752,6 +858,8 @@ namespace CSCMasterPro.Infrastructure.Migrations
 
             modelBuilder.Entity("CSCMasterPro.Domain.Entities.Job", b =>
                 {
+                    b.Navigation("Documents");
+
                     b.Navigation("History");
                 });
 

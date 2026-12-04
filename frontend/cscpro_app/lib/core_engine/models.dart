@@ -279,14 +279,19 @@ class ServiceQuestion {
 
 class DocumentRequirement {
   DocumentRequirement(this.key, this.name, this.note, this.optional, this.whenQuestion, this.whose, this.whoseLabel,
-      [this.whenAnswers = const [], this.frontAndBack = false]);
+      [this.whenAnswers = const [], this.frontAndBack = false, this.stage = 'start', this.stageLabel = 'At the start']);
   factory DocumentRequirement.fromJson(Map<String, dynamic> j) => DocumentRequirement(j['key'], j['name'], j['note'],
       j['optional'] ?? false, j['whenQuestion'], j['whose'] ?? 'applicant', j['whoseLabel'] ?? 'Applicant',
-      [for (final a in (j['whenAnswers'] as List?) ?? const []) a as String], j['frontAndBack'] ?? false);
+      [for (final a in (j['whenAnswers'] as List?) ?? const []) a as String], j['frontAndBack'] ?? false,
+      j['stage'] ?? 'start', j['stageLabel'] ?? 'At the start');
   final List<String> whenAnswers;
 
   /// Both sides are needed (two upload slots).
   final bool frontAndBack;
+
+  /// When it is uploaded: 'start' or 'before_payment' (e.g. the signed self declaration).
+  final String stage;
+  final String stageLabel;
   final String key;
   final String name;
   final String? note;
@@ -339,4 +344,144 @@ class DocumentOwner {
   DocumentOwner(this.key, this.label);
   final String key;
   final String label;
+}
+
+// ---------- Applications and upload ----------
+
+class UploadedDocument {
+  UploadedDocument(this.id, this.fileName, this.contentType, this.detectedType, this.aadhaarMasked, this.fields,
+      this.warnings, this.uploadedAt, [this.ocrText, this.fullAadhaarKnown = false]);
+  factory UploadedDocument.fromJson(Map<String, dynamic> j) => UploadedDocument(
+        j['id'],
+        j['fileName'],
+        j['contentType'],
+        j['detectedType'],
+        j['aadhaarMasked'],
+        [for (final f in j['fields']) ExtractedField.fromJson(f)],
+        [for (final w in j['warnings']) w as String],
+        DateTime.parse(j['uploadedAt']).toLocal(),
+        j['ocrText'],
+        j['fullAadhaarKnown'] ?? false,
+      );
+
+  /// The full Aadhaar number is stored (encrypted) for this upload.
+  final bool fullAadhaarKnown;
+
+  /// Text read from the image (Aadhaar numbers masked); null when not read.
+  final String? ocrText;
+  final String id;
+  final String fileName;
+  final String contentType;
+  final String detectedType;
+  final String? aadhaarMasked;
+  final List<ExtractedField> fields;
+  final List<String> warnings;
+  final DateTime uploadedAt;
+}
+
+/// One upload slot: a document, or one side (Front / Back) of a two-sided one.
+class UploadSlot {
+  UploadSlot(this.documentKey, this.side, this.name, this.note, this.whose, this.whoseLabel, this.optional, this.upload,
+      [this.stage = 'start']);
+  factory UploadSlot.fromJson(Map<String, dynamic> j) => UploadSlot(j['documentKey'], j['side'], j['name'], j['note'],
+      j['whose'], j['whoseLabel'], j['optional'], j['upload'] == null ? null : UploadedDocument.fromJson(j['upload']),
+      j['stage'] ?? 'start');
+  final String stage; // start / before_payment
+  final String documentKey;
+  final String side; // Single / Front / Back
+  final String name;
+  final String? note;
+  final String whose;
+  final String whoseLabel;
+  final bool optional;
+  final UploadedDocument? upload;
+}
+
+class Application {
+  Application(this.id, this.serviceKey, this.serviceCode, this.serviceName, this.status, this.slots, this.requiredSlots,
+      this.requiredUploaded, this.aadhaarMasked, this.fullAadhaarKnown, this.canNumber);
+  factory Application.fromJson(Map<String, dynamic> j) => Application(j['id'], j['serviceKey'], j['serviceCode'],
+      j['serviceName'], j['status'], [for (final s in j['slots']) UploadSlot.fromJson(s)], j['requiredSlots'],
+      j['requiredUploaded'], j['aadhaarMasked'], j['fullAadhaarKnown'] ?? false, j['canNumber']);
+
+  /// From the uploaded Aadhaar; the full number never comes to the screen.
+  final String? aadhaarMasked;
+  final bool fullAadhaarKnown;
+
+  /// The CAN picked in the CAN step.
+  final String? canNumber;
+  final String id;
+  final String serviceKey;
+  final String serviceCode;
+  final String serviceName;
+  final String status;
+  final List<UploadSlot> slots;
+  final int requiredSlots;
+  final int requiredUploaded;
+}
+
+class ApplicationListItem {
+  ApplicationListItem(this.id, this.serviceCode, this.serviceName, this.status, this.requiredSlots, this.requiredUploaded,
+      this.createdAt);
+  factory ApplicationListItem.fromJson(Map<String, dynamic> j) => ApplicationListItem(j['id'], j['serviceCode'],
+      j['serviceName'], j['status'], j['requiredSlots'], j['requiredUploaded'], DateTime.parse(j['createdAt']).toLocal());
+  final String id;
+  final String serviceCode;
+  final String serviceName;
+  final String status;
+  final int requiredSlots;
+  final int requiredUploaded;
+  final DateTime createdAt;
+}
+
+String applicationStatusLabel(String s) => switch (s) {
+      'Draft' => 'Uploading documents',
+      'DocumentsReady' => 'Documents ready',
+      'Filling' => 'Filling the portal',
+      'WaitingForOperator' => 'Waiting for operator',
+      'Submitted' => 'Submitted',
+      'Delivered' => 'Delivered',
+      'Billed' => 'Billed',
+      'Cancelled' => 'Cancelled',
+      _ => s,
+    };
+
+/// The portal robot's state (login).
+class RobotStatus {
+  RobotStatus(this.state, this.message, this.captchaVersion, this.visible, [this.openServiceCode]);
+  factory RobotStatus.fromJson(Map<String, dynamic> j) =>
+      RobotStatus(j['state'], j['message'], j['captchaVersion'], j['visible'] ?? false, j['openServiceCode']);
+
+  /// The service whose form the robot has open on the portal (e.g. REV-103).
+  final String? openServiceCode;
+  final String state; // NotStarted / Opening / WaitingForCaptcha / CheckingCaptcha / LoggedIn / Failed / Closed
+  final String message;
+
+  /// Changes every time a new CAPTCHA picture is ready; null when there is none.
+  final int? captchaVersion;
+
+  /// The robot browser window is visible on the PC (Show browser).
+  final bool visible;
+}
+
+// ---------- CAN step ----------
+
+/// One CAN found for the Aadhaar, with the portal's own columns.
+class CanRow {
+  CanRow(this.index, this.cells, this.canNumber);
+  factory CanRow.fromJson(Map<String, dynamic> j) =>
+      CanRow(j['index'], [for (final c in j['cells']) c as String], j['canNumber']);
+  final int index;
+  final List<String> cells;
+  final String? canNumber;
+}
+
+class CanSearchResult {
+  CanSearchResult(this.message, this.headers, this.rows, this.noRecord);
+  factory CanSearchResult.fromJson(Map<String, dynamic> j) => CanSearchResult(j['message'],
+      [for (final h in j['headers']) h as String], [for (final r in j['rows']) CanRow.fromJson(r)], j['noRecord']);
+  final String message;
+  final List<String> headers;
+  final List<CanRow> rows;
+  final bool noRecord;
 }

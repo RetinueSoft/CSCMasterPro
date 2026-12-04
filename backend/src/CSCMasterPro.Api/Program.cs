@@ -2,9 +2,11 @@ using System.Text;
 using CSCMasterPro.Api.Endpoints;
 using CSCMasterPro.Domain.Entities;
 using CSCMasterPro.Infrastructure;
+using CSCMasterPro.Infrastructure.Applications;
 using CSCMasterPro.Infrastructure.Customers;
 using CSCMasterPro.Infrastructure.Documents;
 using CSCMasterPro.Infrastructure.Rexl;
+using CSCMasterPro.Infrastructure.Robots;
 using CSCMasterPro.Infrastructure.Security;
 using CSCMasterPro.Infrastructure.Services;
 using CSCMasterPro.Infrastructure.Settings;
@@ -52,6 +54,16 @@ builder.Services.AddScoped<CustomerService>();
 builder.Services.AddScoped<SettingsService>();
 builder.Services.AddScoped<ServiceContentService>();
 builder.Services.AddScoped<ServiceAvailabilityService>();
+builder.Services.AddScoped<AadhaarDisplay>();
+builder.Services.AddScoped<ApplicationService>();
+builder.Services.AddScoped<CanStepService>();
+
+// Portal robot: a visible Edge window on this PC; its profile (portal session cookies) is under the data folder.
+var robotOptions = builder.Configuration.GetSection("Robot").Get<PortalRobotOptions>() ?? new PortalRobotOptions();
+robotOptions.ProfileDir = Path.Combine(storage.Root, "robot-profile");
+robotOptions.ModeFile = Path.Combine(storage.Root, "robot-mode.txt");
+builder.Services.AddSingleton(robotOptions);
+builder.Services.AddSingleton<PortalRobotService>();
 builder.Services.AddSingleton<IRexlBridge, FakeRexlBridge>();
 builder.Services.AddHostedService<RetentionWorker>();
 
@@ -83,6 +95,9 @@ using (var scope = app.Services.CreateScope())
     var db = scope.ServiceProvider.GetRequiredService<CscDbContext>();
     await db.Database.MigrateAsync();
 
+    // Aadhaar lookup codes for rows saved before search by Aadhaar existed.
+    await scope.ServiceProvider.GetRequiredService<AadhaarDisplay>().FillLookupCodesAsync(CancellationToken.None);
+
     // Copy the starting question/document drafts into the tables (once per service).
     await scope.ServiceProvider.GetRequiredService<ServiceContentService>().SeedAsync(CancellationToken.None);
 
@@ -112,6 +127,8 @@ app.MapDocumentEndpoints();
 app.MapCustomerEndpoints();
 app.MapSettingsEndpoints();
 app.MapServiceEndpoints();
+app.MapApplicationEndpoints();
+app.MapPortalEndpoints();
 
 app.Run();
 

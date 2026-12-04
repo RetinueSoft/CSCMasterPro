@@ -56,7 +56,9 @@ public class IntakeAndCustomerTests : IDisposable
         Assert.Equal("XXXX XXXX 1234", s.AadhaarMasked);
         Assert.DoesNotContain(number, s.OcrText!.Replace(" ", ""));
         Assert.Contains(s.Fields, f => f is { Key: "name.en", Value: "Test Kumar", Source: FieldSource.AadhaarQr });
-        Assert.Contains(s.Fields, f => f is { Key: "father.name.en", Value: "Test Father" });
+        // Aadhaar keeps only name, DOB, gender and the address (no care-of / father).
+        Assert.DoesNotContain(s.Fields, f => f.Key == "father.name.en");
+        Assert.Contains(s.Fields, f => f is { Key: "address.door", Value: "12" });
         Assert.Contains(s.Fields, f => f is { Key: "dob", Value: "1990-01-01" });
 
         var fields = ToSave(s);

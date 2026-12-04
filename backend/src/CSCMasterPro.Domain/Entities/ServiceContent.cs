@@ -35,6 +35,10 @@ public class ServiceDocumentRow
 
     /// Both sides are needed (e.g. Aadhaar, smart ration card): two upload slots.
     public bool FrontAndBack { get; set; }
+
+    /// When it is uploaded: DocumentStages.Start (before the portal is filled) or
+    /// DocumentStages.BeforePayment (e.g. the self declaration, signed after filling).
+    public string Stage { get; set; } = "start";
     public string? WhenQuestionKey { get; set; }
     public List<string> WhenAnswers { get; set; } = [];
     public int SortOrder { get; set; }

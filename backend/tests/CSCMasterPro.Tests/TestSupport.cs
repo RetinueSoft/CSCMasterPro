@@ -57,6 +57,6 @@ public sealed class TestHost : IDisposable
 /// OCR stand-in that returns fixed text (or nothing, like a PC without tessdata).
 public class FakeOcr(string? text, float confidence = 0.9f) : IOcrEngine
 {
-    public OcrResult? Read(byte[] png) => text is null ? null : new OcrResult(text, confidence);
+    public OcrResult? Read(byte[] png, bool singleColumn = false) => text is null ? null : new OcrResult(text, confidence);
     public string? SetupProblem => text is null ? "OCR is not set up (test)." : null;
 }

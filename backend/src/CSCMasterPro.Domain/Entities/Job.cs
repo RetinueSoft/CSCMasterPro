@@ -1,20 +1,46 @@
 namespace CSCMasterPro.Domain.Entities;
 
-/// One application for one customer (certificate, PAN, admission, exam).
+/// One application (shown as "application" in the app): a service, the answers to its
+/// questions, and the documents uploaded into its slots. The applicant (customer) is
+/// linked once known.
 public class Job
 {
     public Guid Id { get; set; }
-    public Guid CustomerId { get; set; }
-    public string ServiceTypeKey { get; set; } = "";   // e.g. tn.esevai.community_certificate
+    public Guid? CustomerId { get; set; }
+    public string ServiceTypeKey { get; set; } = "";   // service key, e.g. REV-103
+    public string AnswersJson { get; set; } = "{}";    // question key -> answer value
+    public Guid CreatedBy { get; set; }
     public JobStatus Status { get; set; }
     public decimal ServiceCharge { get; set; }
     public decimal GovtFee { get; set; }
     public string? GovtFeeReference { get; set; }
     public string? ApplicationNumber { get; set; }
+    /// The citizen's CAN on the portal, picked by the operator in the CAN step.
+    public string? CanNumber { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
     public List<JobStatusChange> History { get; set; } = [];
+    public List<JobDocument> Documents { get; set; } = [];
 }
+
+/// A file uploaded into one slot of an application. The file itself is the encrypted
+/// CustomerDocument; this row says which slot it fills and what was read from it.
+public class JobDocument
+{
+    public Guid Id { get; set; }
+    public Guid JobId { get; set; }
+    public string DocumentKey { get; set; } = "";      // ServiceDocuments.Key
+    public DocumentSide Side { get; set; }
+    public Guid CustomerDocumentId { get; set; }
+    public string FieldsJson { get; set; } = "[]";     // ExtractedField list (never the full Aadhaar no.)
+    public string WarningsJson { get; set; } = "[]";
+    /// Text read from the image (OCR), Aadhaar numbers masked; null for files not read.
+    public string? OcrText { get; set; }
+    public DateTimeOffset UploadedAt { get; set; }
+    public Guid UploadedBy { get; set; }
+}
+
+public enum DocumentSide { Single, Front, Back }
 
 public class JobStatusChange
 {
