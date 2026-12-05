@@ -164,3 +164,20 @@ public record ApplicationDto(
 public record ApplicationListItem(
     Guid Id, string ServiceCode, string ServiceName, CSCMasterPro.Domain.Entities.JobStatus Status,
     int RequiredSlots, int RequiredUploaded, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
+
+/// A portal form shown in the app (e.g. CAN registration): its fields, the portal's own
+/// dropdown choices, the values guessed from the application, and where the steps stand.
+public record PortalFormDto(IReadOnlyList<PortalFormFieldDto> Fields, string Stage, string Message, string? CanNumber = null);
+// Stage: edit (check the details) > otp (OTP sent; type it) > register (OTP confirmed;
+// press Register on e-Sevai) > done (CAN created) / error.
+
+public record PortalFormFieldDto(
+    string Name, string Label, string Kind, string? Value, IReadOnlyList<FormOptionDto>? Options, bool Required);
+
+public record FormOptionDto(string Value, string Text);
+
+public record PortalFormChoiceRequest(string Field, string Value);
+
+public record PortalFormFillRequest(IReadOnlyDictionary<string, string> Values);
+
+public record OtpRequest(string Otp);

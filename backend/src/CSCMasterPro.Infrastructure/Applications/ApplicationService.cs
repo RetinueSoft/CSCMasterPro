@@ -380,6 +380,32 @@ public class ApplicationService(
     /// The applicant's full Aadhaar for the portal's CAN search: typed by the operator, or
     /// read from the uploaded Aadhaar. Each use is audited; the number is never returned
     /// to the screen.
+    /// The applicant's details for filling portal forms, from all of the application's uploads:
+    /// what the operator typed first, then what was read, Aadhaar before ration card before
+    /// the rest. Includes the full Aadhaar number (each use is logged).
+    public async Task<OperationResult<Dictionary<string, string>>> ApplicantValuesAsync(Guid id, Guid userId, CancellationToken ct)
+    {
+        var job = await db.Jobs.Include(j => j.Documents).FirstOrDefaultAsync(j => j.Id == id, ct);
+        if (job is null) return OperationResult<Dictionary<string, string>>.NotFound("Application not found.");
+        static int Rank(JobDocument d) =>
+            IsAadhaarSlot(d.DocumentKey) ? 0 : d.DocumentKey.Contains("ration", StringComparison.OrdinalIgnoreCase) ? 1 : 2;
+        var fields = job.Documents.OrderBy(Rank).ThenBy(d => d.Side)
+            .SelectMany(d => JsonSerializer.Deserialize<List<ExtractedField>>(d.FieldsJson, Json) ?? [])
+            .ToList();
+        var values = new Dictionary<string, string>();
+        foreach (var f in fields.Where(f => f.Source == FieldSource.Operator).Concat(fields))
+            if (!string.IsNullOrWhiteSpace(f.Value)) values.TryAdd(f.Key, f.Value);
+
+        var aadhaar = (await AadhaarDocumentsAsync(job, ct)).FirstOrDefault(d => d.DocumentNumberEncrypted is not null);
+        if (aadhaar is not null)
+        {
+            values[CanonicalKeys.AadhaarNumber] = store.UnprotectAadhaar(aadhaar.DocumentNumberEncrypted!);
+            db.Audit(userId, AuditActions.AadhaarUsedForCanSearch, job.CustomerId, note: $"application {id}: CAN registration form");
+            await db.SaveChangesAsync(ct);
+        }
+        return OperationResult<Dictionary<string, string>>.Success(values);
+    }
+
     public async Task<OperationResult<string>> AadhaarForCanSearchAsync(Guid id, string? typed, Guid userId, CancellationToken ct)
     {
         var job = await db.Jobs.Include(j => j.Documents).FirstOrDefaultAsync(j => j.Id == id, ct);
@@ -406,6 +432,21 @@ public class ApplicationService(
         await db.SaveChangesAsync(ct);
         return OperationResult<string>.Success(number);
     }
+
+    /// The CAN registration details the operator checked (the Aadhaar number is not kept here).
+    public async Task SaveCanFormAsync(Guid id, IReadOnlyDictionary<string, string> values, CancellationToken ct)
+    {
+        var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == id, ct);
+        if (job is null) return;
+        job.CanFormJson = JsonSerializer.Serialize(values.Where(v => v.Key != "aadhaar").ToDictionary(v => v.Key, v => v.Value), Json);
+        job.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task<Dictionary<string, string>?> CanFormValuesAsync(Guid id, CancellationToken ct) =>
+        await db.Jobs.Where(j => j.Id == id).Select(j => j.CanFormJson).FirstOrDefaultAsync(ct) is { } json
+            ? JsonSerializer.Deserialize<Dictionary<string, string>>(json, Json)
+            : null;
 
     public async Task<OperationResult> SaveCanAsync(Guid id, string? canNumber, CancellationToken ct)
     {

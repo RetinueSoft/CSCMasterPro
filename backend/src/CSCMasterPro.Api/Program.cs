@@ -134,6 +134,8 @@ app.UseAuthentication();
 app.UseAuthorization();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+// Opening the API's address in a browser shows that it runs (the app itself is on its own address).
+app.MapGet("/", () => Results.Text("CSCMasterPro API is running. Open the CSCMasterPro app (http://localhost:8080) to work."));
 app.MapAuthEndpoints();
 app.MapDocumentEndpoints();
 app.MapCustomerEndpoints();

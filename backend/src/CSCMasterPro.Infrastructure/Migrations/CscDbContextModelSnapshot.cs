@@ -300,6 +300,9 @@ namespace CSCMasterPro.Infrastructure.Migrations
                     b.Property<string>("ApplicationNumber")
                         .HasColumnType("text");
 
+                    b.Property<string>("CanFormJson")
+                        .HasColumnType("text");
+
                     b.Property<string>("CanNumber")
                         .HasMaxLength(40)
                         .HasColumnType("character varying(40)");

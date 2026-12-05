@@ -17,6 +17,9 @@ public class Job
     public string? ApplicationNumber { get; set; }
     /// The citizen's CAN on the portal, picked by the operator in the CAN step.
     public string? CanNumber { get; set; }
+    /// The CAN registration details the operator checked in the app (field name -> value;
+    /// never the Aadhaar number), so the form opens with them again.
+    public string? CanFormJson { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
     public List<JobStatusChange> History { get; set; } = [];

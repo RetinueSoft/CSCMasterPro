@@ -34,7 +34,9 @@ class ApiClient {
   ApiClient({required this.onUnauthorized})
       : dio = Dio(BaseOptions(
           baseUrl: apiBaseUrl,
-          connectTimeout: const Duration(seconds: 10),
+          // No connect timeout: in the browser it runs until the server's first answer, and
+          // robot steps (reading e-Sevai's lists) take longer than that. A server that is not
+          // running is refused at once anyway.
           // OCR on a large photo can take a while.
           receiveTimeout: const Duration(seconds: 90),
         )) {
@@ -71,6 +73,9 @@ class ApiClient {
       final message = data['error'] as String? ??
           (fieldErrors.isNotEmpty ? 'Please correct the highlighted fields.' : 'Request failed ($status).');
       return ApiException(message, statusCode: status, fieldErrors: fieldErrors);
+    }
+    if (e.type == DioExceptionType.receiveTimeout || e.type == DioExceptionType.sendTimeout) {
+      return ApiException('The server is taking too long (e-Sevai may be slow). Try again.');
     }
     if (e.type == DioExceptionType.connectionError || e.type == DioExceptionType.connectionTimeout) {
       return ApiException('CSCMasterPro server is not running on this PC ($apiBaseUrl).');

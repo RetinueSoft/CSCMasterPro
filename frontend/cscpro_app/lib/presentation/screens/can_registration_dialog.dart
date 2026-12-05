@@ -1,0 +1,294 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../application/providers.dart';
+import '../../core_engine/models.dart';
+import '../../foundation/api_client.dart';
+import '../../infrastructure/repositories.dart';
+
+/// e-Sevai's CAN registration form, checked in the app first. The values come from the
+/// application (uploads and Check & correct), the lists are e-Sevai's own choices. Then:
+/// Fill e-Sevai and send OTP > type the OTP > "Confirm OTP and Register" (the operator's
+/// go-ahead: the robot confirms the OTP and presses Register).
+class CanRegistrationDialog extends ConsumerStatefulWidget {
+  const CanRegistrationDialog({super.key, required this.applicationId, required this.form});
+  final String applicationId;
+  final PortalForm form;
+
+  @override
+  ConsumerState<CanRegistrationDialog> createState() => _CanRegistrationDialogState();
+}
+
+class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
+  late final List<PortalFormField> _fields = widget.form.fields;
+  late final Map<String, List<FormOption>> _options = {
+    for (final f in widget.form.fields) if (f.options != null) f.name: f.options!,
+  };
+  late final Map<String, String> _values = {
+    for (final f in widget.form.fields) if (f.value != null) f.name: f.value!,
+  };
+  late final Map<String, TextEditingController> _text = {
+    for (final f in widget.form.fields)
+      if (f.kind == 'text' || f.kind == 'digits') f.name: TextEditingController(text: f.value ?? ''),
+  };
+  final _otp = TextEditingController();
+  late String _stage = widget.form.stage;
+  late String _message = widget.form.message;
+  String? _canNumber;
+  bool _busy = false;
+  String? _busyField;
+
+  @override
+  void dispose() {
+    for (final c in _text.values) {
+      c.dispose();
+    }
+    _otp.dispose();
+    super.dispose();
+  }
+
+  ApplicationRepository get _repo => ref.read(applicationRepositoryProvider);
+
+  Future<void> _run(Future<void> Function() action) async {
+    setState(() => _busy = true);
+    try {
+      await action();
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _message = e.message);
+    } catch (e) {
+      if (mounted) setState(() => _message = '$e');
+    } finally {
+      if (mounted) setState(() => (_busy = false, _busyField = null));
+    }
+  }
+
+  /// A list changed: pick it on e-Sevai and take the lists after it as e-Sevai has them now.
+  Future<void> _choose(PortalFormField f, String value) async {
+    setState(() => (_values[f.name] = value, _busyField = f.name));
+    await _run(() async {
+      final lists = await _repo.chooseCanOption(widget.applicationId, f.name, value);
+      if (!mounted) return;
+      setState(() {
+        for (final l in lists) {
+          _options[l.name] = l.options ?? [];
+          final kept = _values[l.name];
+          if (kept != null && !(l.options ?? []).any((o) => o.value == kept)) _values.remove(l.name);
+          if (l.value != null && l.value!.isNotEmpty && l.name != f.name && _values[l.name] == null) _values[l.name] = l.value!;
+        }
+      });
+    });
+  }
+
+  Map<String, String> _collect() => {
+        for (final f in _fields)
+          f.name: _text[f.name]?.text.trim() ?? _values[f.name] ?? '',
+      };
+
+  List<String> get _missing => [
+        for (final f in _fields)
+          if (f.required && (_collect()[f.name] ?? '').isEmpty) f.label,
+      ];
+
+  Future<void> _fill() => _run(() async {
+        final r = await _repo.fillCanRegistration(widget.applicationId, _collect());
+        if (mounted) setState(() => (_stage = r.stage, _message = r.message));
+      });
+
+  /// The operator typed the OTP and pressed "Confirm OTP and Register": that is the
+  /// go-ahead for e-Sevai's Register, so the robot confirms the OTP and registers.
+  Future<void> _confirmOtp() => _run(() async {
+        final r = await _repo.confirmCanOtp(widget.applicationId, _otp.text.trim());
+        if (!mounted) return;
+        setState(() => (_stage = r.stage, _message = r.message));
+        if (r.stage != 'register') return;   // wrong OTP: stay on the OTP step
+        setState(() => _message = 'OTP confirmed. Registering the CAN on e-Sevai…');
+        await _afterRegister(await _repo.submitCanRegistration(widget.applicationId));
+      });
+
+  Future<void> _register() => _run(() async => _afterRegister(await _repo.submitCanRegistration(widget.applicationId)));
+
+  /// Registered: say so, close this form and go on (search the CAN and use it).
+  /// "Already registered": show e-Sevai's message and offer that CAN. Other errors stay here.
+  Future<void> _afterRegister(PortalForm r) async {
+    if (!mounted) return;
+    setState(() => (_stage = r.stage, _message = r.message, _canNumber = r.canNumber));
+    if (r.stage != 'done') return;
+    await showDialog<void>(
+      context: context,
+      builder: (c) => AlertDialog(
+        icon: const Icon(Icons.verified, color: Colors.green, size: 40),
+        title: const Text('CAN registered'),
+        content: Text(r.canNumber == null
+            ? 'The CAN was registered on e-Sevai. Next: search the CAN and use it.'
+            : 'CAN ${r.canNumber} was registered on e-Sevai. Next: it is searched and used for this application.'),
+        actions: [FilledButton(onPressed: () => Navigator.pop(c), child: const Text('OK'))],
+      ),
+    );
+    if (mounted) Navigator.pop(context, r.canNumber ?? '');
+  }
+
+  Future<void> _pickDate(PortalFormField f) async {
+    final current = DateTime.tryParse(_values[f.name] ?? '') ?? DateTime(1990);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: current,
+      firstDate: DateTime(1900),
+      lastDate: DateTime.now(),
+    );
+    if (picked != null) {
+      setState(() => _values[f.name] =
+          '${picked.year.toString().padLeft(4, '0')}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}');
+    }
+  }
+
+  Widget _field(PortalFormField f) {
+    final editable = _stage == 'edit' && !_busy;
+    final empty = f.required && (_collect()[f.name] ?? '').isEmpty;
+    final decoration = InputDecoration(
+      labelText: f.required ? '${f.label} *' : f.label,
+      errorText: empty ? 'Needed' : null,
+      isDense: true,
+    );
+    switch (f.kind) {
+      case 'select':
+        final options = _options[f.name] ?? [];
+        final value = options.any((o) => o.value == _values[f.name]) ? _values[f.name] : null;
+        return DropdownButtonFormField<String>(
+          key: ValueKey('${f.name}-${options.length}-$value'),
+          initialValue: value,
+          isExpanded: true,
+          decoration: decoration.copyWith(
+            helperText: options.isEmpty ? 'No choices from e-Sevai yet (pick the list above first)' : null,
+            suffixIcon: _busyField == f.name ? const Padding(padding: EdgeInsets.all(12), child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))) : null,
+          ),
+          items: [for (final o in options) DropdownMenuItem(value: o.value, child: Text(o.text, overflow: TextOverflow.ellipsis))],
+          onChanged: editable ? (v) => v == null ? null : _choose(f, v) : null,
+        );
+      case 'date':
+        final v = _values[f.name];
+        final shown = v == null || v.length < 10 ? '' : '${v.substring(8, 10)}/${v.substring(5, 7)}/${v.substring(0, 4)}';
+        return InkWell(
+          onTap: editable ? () => _pickDate(f) : null,
+          child: InputDecorator(decoration: decoration.copyWith(suffixIcon: const Icon(Icons.calendar_month)), child: Text(shown)),
+        );
+      case 'check':
+        return CheckboxListTile(
+          dense: true,
+          contentPadding: EdgeInsets.zero,
+          controlAffinity: ListTileControlAffinity.leading,
+          title: Text(f.label),
+          value: _values[f.name] == 'true',
+          onChanged: editable ? (v) => setState(() => _values[f.name] = v == true ? 'true' : 'false') : null,
+        );
+      default:
+        return TextField(
+          controller: _text[f.name],
+          enabled: editable,
+          keyboardType: f.kind == 'digits' ? TextInputType.number : TextInputType.text,
+          decoration: decoration,
+          onChanged: (_) => setState(() {}),
+        );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final size = MediaQuery.of(context).size;
+    final missing = _missing;
+    return Dialog(
+      child: SizedBox(
+        width: size.width * 0.85,
+        height: size.height * 0.9,
+        child: Column(children: [
+          ListTile(
+            title: const Text('Register a new CAN on e-Sevai'),
+            subtitle: const Text('Check every detail. Lists are e-Sevai\'s own choices.'),
+            trailing: IconButton(
+              icon: const Icon(Icons.close),
+              onPressed: _busy ? null : () => Navigator.pop(context),
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, box) {
+                final columns = box.maxWidth > 900 ? 3 : box.maxWidth > 600 ? 2 : 1;
+                final width = (box.maxWidth - 32 - (columns - 1) * 16) / columns;
+                return SingleChildScrollView(
+                  padding: const EdgeInsets.all(16),
+                  child: Wrap(spacing: 16, runSpacing: 12, children: [
+                    for (final f in _fields) SizedBox(width: f.kind == 'check' ? box.maxWidth - 32 : width, child: _field(f)),
+                  ]),
+                );
+              },
+            ),
+          ),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              if (_message.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(_message,
+                      style: TextStyle(
+                          color: _stage == 'done'
+                              ? Colors.green.shade800
+                              : _stage == 'exists' || _stage == 'register'
+                                  ? theme.colorScheme.error
+                                  : theme.colorScheme.onSurface)),
+                ),
+              Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                if (_busy) const Padding(padding: EdgeInsets.only(right: 12), child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))),
+                if (_stage == 'edit') ...[
+                  if (missing.isNotEmpty)
+                    Expanded(child: Text('Still needed: ${missing.join(', ')}', style: TextStyle(color: theme.colorScheme.error, fontSize: 12))),
+                  FilledButton.icon(
+                    onPressed: _busy || missing.isNotEmpty ? null : _fill,
+                    icon: const Icon(Icons.send_to_mobile),
+                    label: const Text('Fill e-Sevai and send OTP'),
+                  ),
+                ],
+                if (_stage == 'otp') ...[
+                  SizedBox(
+                    width: 180,
+                    child: TextField(
+                      controller: _otp,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(labelText: 'OTP from the applicant', isDense: true),
+                      onChanged: (_) => setState(() {}),
+                      onSubmitted: (_) => _confirmOtp(),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  TextButton(onPressed: _busy ? null : () => setState(() => _stage = 'edit'), child: const Text('Change details')),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: _busy || _otp.text.trim().isEmpty ? null : _confirmOtp,
+                    child: const Text('Confirm OTP and Register'),
+                  ),
+                ],
+                if (_stage == 'register')
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(backgroundColor: Colors.green.shade700),
+                    onPressed: _busy ? null : _register,
+                    icon: const Icon(Icons.how_to_reg),
+                    label: const Text('Register again'),
+                  ),
+                if (_stage == 'exists' && _canNumber != null)
+                  FilledButton.icon(
+                    onPressed: () => Navigator.pop(context, _canNumber),
+                    icon: const Icon(Icons.check),
+                    label: Text('Use CAN $_canNumber'),
+                  ),
+                if (_stage == 'done')
+                  FilledButton(onPressed: () => Navigator.pop(context, _canNumber ?? ''), child: const Text('Close')),
+              ]),
+            ]),
+          ),
+        ]),
+      ),
+    );
+  }
+}

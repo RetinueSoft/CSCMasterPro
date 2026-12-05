@@ -69,7 +69,12 @@ public sealed partial class PortalRobotService
 
     /// Selects the row the operator picked (its radio / link / button), then presses the
     /// page's Proceed / Submit if one is there, to go on to the service application.
-    public async Task<OperationResult<RobotStatus>> SelectCanAsync(string portalKey, int index, CancellationToken ct)
+    /// Selects the row the operator picked. On e-Sevai the citizen then confirms with an OTP:
+    /// the applicant's Aadhaar and date of birth are filled and Generate OTP is pressed
+    /// (WaitingForOtp; the operator types the OTP in the app: ConfirmSelectOtpAsync). Pages
+    /// without that step go straight on with Proceed.
+    public async Task<OperationResult<RobotStatus>> SelectCanAsync(
+        string portalKey, int index, string? aadhaar, string? dobIso, CancellationToken ct)
     {
         await _gate.WaitAsync(ct);
         try
@@ -81,8 +86,27 @@ public sealed partial class PortalRobotService
             var clicked = await page.EvaluateAsync<bool>(SelectRowScript, row.Index);
             if (!clicked) return OperationResult<RobotStatus>.Invalid("That row has nothing to select on the portal. Use Show browser window.");
             await SettleAsync(page);
+            _selectedCan = row.CanNumber;
 
-            var next = page.Locator("role=button[name=/^\\s*(proceed|continue|next|submit|select)\\b/i]").First;
+            var aadhaarBox = page.Locator(PortalFormMaps.CanSelectAadhaar).First;
+            try { await aadhaarBox.WaitForAsync(new() { State = WaitForSelectorState.Visible, Timeout = 4000 }); }
+            catch (TimeoutException) { /* no OTP step on this page */ }
+            if (await aadhaarBox.IsVisibleAsync())
+            {
+                if (string.IsNullOrEmpty(aadhaar) || string.IsNullOrEmpty(dobIso))
+                    return OperationResult<RobotStatus>.Invalid("The portal asks the applicant's Aadhaar and date of birth: add them to the Aadhaar upload (Check & correct).");
+                _lastDialog = null;
+                await aadhaarBox.FillAsync(aadhaar);
+                await SetDateAsync(page, PortalFormMaps.CanSelectDob, dobIso);
+                await page.Locator(PortalFormMaps.GenerateOtpButton).First.ClickAsync();
+                await SettleAsync(page);
+                var problem = await SelectMessageAsync(page);
+                if (problem is not null) return OperationResult<RobotStatus>.Invalid(problem);
+                return OperationResult<RobotStatus>.Success(Set(portalKey, RobotState.LoggedIn,
+                    $"CAN {row.CanNumber} picked. OTP sent to the CAN's mobile: type it and press Confirm OTP.", _status.OpenServiceCode) with { WaitingForOtp = true });
+            }
+
+            var next = page.Locator(@"role=button[name=/^\s*(proceed|continue|next|submit|select)\b/i]").First;
             if (await next.IsVisibleAsync())
             {
                 await next.ClickAsync();
@@ -102,6 +126,113 @@ public sealed partial class PortalRobotService
         }
     }
 
+    /// Where the robot's window is in the CAN step: the CAN search page, the registration
+    /// form, or somewhere else (e.g. the application form after a CAN was picked).
+    /// When the CAN page is in another of the robot's windows (e.g. the registration form
+    /// opened in a window of its own), the robot switches to that window.
+    public async Task<string> CanPlaceAsync(string portalKey)
+    {
+        if (!PortalCanPages.Pages.TryGetValue(portalKey, out var can)) return "none";
+        async Task<string> PlaceOf(IPage p)
+        {
+            try
+            {
+                if (await p.Locator(PortalFormMaps.TnCanRegistration[0].Selector).First.IsVisibleAsync()) return "register";
+                if (await p.Locator(can.AadhaarInputSelector).First.IsVisibleAsync()) return "search";
+            }
+            catch (PlaywrightException) { /* page navigating */ }
+            return "other";
+        }
+        if (Page is { IsClosed: false } current && await PlaceOf(current) is not "other" and var here) return here;
+        // Newest window first: the registration form opens after the search page.
+        foreach (var w in (_context?.Pages ?? []).Where(p => !p.IsClosed).Reverse())
+        {
+            var place = await PlaceOf(w);
+            if (place == "other") continue;
+            Page = w;
+            HookDialogs(w);
+            return place;
+        }
+        return Page is { IsClosed: false } ? "other" : "none";
+    }
+
+    /// From the CAN registration form back to the CAN search page: close the registration
+    /// window when it is a window of its own, else go back in the same window.
+    public async Task<bool> BackToCanSearchAsync(string portalKey)
+    {
+        if (await CanPlaceAsync(portalKey) == "search") return true;
+        await _gate.WaitAsync();
+        try
+        {
+            if (Page is not { IsClosed: false } form) return false;
+            if (_registerWindow is { IsClosed: false } own && own == form && _canSearchWindow is { IsClosed: false } search)
+            {
+                // The form had a window of its own: close it, the search page is in the other.
+                await form.CloseAsync();
+                Page = search;
+                await Page.BringToFrontAsync();
+            }
+            else
+            {
+                try { await form.GoBackAsync(new() { Timeout = 20000 }); } catch (PlaywrightException) { /* no history */ }
+                await SettleAsync(form);
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+        return await CanPlaceAsync(portalKey) == "search";
+    }
+
+    private IPage? _canSearchWindow;   // where Register Can was pressed
+    private IPage? _registerWindow;    // the registration form's own window, when it had one
+    private string? _selectedCan;
+    public string? SelectedCan => _selectedCan;
+
+    /// The operator typed the OTP for the picked CAN: confirm it and press Proceed.
+    public async Task<OperationResult<RobotStatus>> ConfirmSelectOtpAsync(string portalKey, string otp, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (Page is not { IsClosed: false } page) return OperationResult<RobotStatus>.Conflict("Open the service first.");
+            var box = page.Locator(PortalFormMaps.CanSelectOtpBox).First;
+            if (!await box.IsVisibleAsync()) return OperationResult<RobotStatus>.Conflict("The OTP box is not on the page. Pick the CAN again.");
+            _lastDialog = null;
+            await box.FillAsync(new string(otp.Where(char.IsDigit).ToArray()));
+            await page.Locator(PortalFormMaps.ConfirmOtpButton).First.ClickAsync();
+            await SettleAsync(page);
+            if (await SelectMessageAsync(page) is { } problem)
+                return OperationResult<RobotStatus>.Success(Set(portalKey, RobotState.LoggedIn, problem, _status.OpenServiceCode) with { WaitingForOtp = true });
+
+            await page.Locator(PortalFormMaps.CanSelectProceed).First.ClickAsync();
+            await SettleAsync(page);
+            if (_lastDialog is { Length: > 0 } alert)
+                return OperationResult<RobotStatus>.Invalid(alert);
+            _canResult = null;
+            return OperationResult<RobotStatus>.Success(Set(portalKey, RobotState.LoggedIn,
+                $"CAN {_selectedCan} verified and selected. The service application is open.", _status.OpenServiceCode));
+        }
+        catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
+        {
+            return OperationResult<RobotStatus>.Invalid($"Could not confirm the OTP: {ex.Message.Split('\n')[0]}");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// The search page's message line and field messages; null when all is well.
+    private async Task<string?> SelectMessageAsync(IPage page)
+    {
+        var errors = await PortalMessagesAsync(page);
+        var line = await TextOfAsync(page, PortalFormMaps.CanSelectMessage);
+        if (line is { Length: > 0 } && !line.Contains("success", StringComparison.OrdinalIgnoreCase)) errors.Add(line);
+        return errors.Count > 0 ? string.Join(" ", errors) : null;
+    }
+
     /// The citizen has no CAN (or none is right): press Register Can.
     public async Task<OperationResult<RobotStatus>> RegisterCanAsync(string portalKey, CancellationToken ct)
     {
@@ -113,12 +244,15 @@ public sealed partial class PortalRobotService
             if (Page is not { IsClosed: false } page) return OperationResult<RobotStatus>.Conflict("Open the service first.");
             var button = page.Locator(can.RegisterButtonSelector).First;
             if (!await button.IsVisibleAsync()) return OperationResult<RobotStatus>.Conflict("The Register Can button is not on the page.");
+            _canSearchWindow = page;
+            _registerWindow = null;
             try
             {
                 // It may open in a new window like the service did.
                 var popup = await page.RunAndWaitForPopupAsync(() => button.ClickAsync(), new() { Timeout = 4000 });
                 await SettleAsync(popup);
                 Page = popup;
+                _registerWindow = popup;
                 HookDialogs(popup);
             }
             catch (TimeoutException) { await SettleAsync(page); }
@@ -131,6 +265,58 @@ public sealed partial class PortalRobotService
             _gate.Release();
         }
     }
+
+    /// Writes the form's fields (label, id, name, type, required, dropdown options; never the
+    /// values typed) to {data}/{file}, so a field map can be recorded from the live form.
+    private async Task RecordFormAsync(IPage page, string file)
+    {
+        try
+        {
+            var lines = new List<string> { $"{DateTimeOffset.Now:u}  {page.Url}" };
+            foreach (var frame in page.Frames)
+            {
+                lines.Add($"--- frame '{frame.Name}' {frame.Url}");
+                lines.Add(await frame.EvaluateAsync<string>(FormFieldsScript));
+            }
+            var path = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(options.ProfileDir))!, file);
+            await File.WriteAllLinesAsync(path, lines);
+            logger.LogInformation("Form fields written to {File}", path);
+        }
+        catch (Exception ex) when (ex is PlaywrightException or IOException)
+        {
+            logger.LogWarning(ex, "Could not record the form fields");
+        }
+    }
+
+    // Each field: its label (label[for], the cell before it, or placeholder), id, name, type,
+    // visible, required marker, maxlength, and the options of a dropdown / radio group.
+    private const string FormFieldsScript = """
+        () => {
+          const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+          const visible = e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+          const labelOf = el => {
+            if (el.id) { const l = document.querySelector(`label[for="${CSS.escape(el.id)}"]`); if (l && clean(l.innerText)) return clean(l.innerText); }
+            const cell = el.closest('td, th');
+            let prev = cell ? cell.previousElementSibling : null;
+            while (prev && !clean(prev.innerText)) prev = prev.previousElementSibling;
+            if (prev) return clean(prev.innerText).slice(0, 80);
+            const wrap = el.closest('label'); if (wrap) return clean(wrap.innerText).slice(0, 80);
+            return el.placeholder || el.title || '';
+          };
+          const out = [];
+          document.querySelectorAll('input, select, textarea, button').forEach(el => {
+            const type = el.tagName === 'INPUT' ? (el.type || 'text') : el.tagName.toLowerCase();
+            if (type === 'hidden') return;
+            let extra = '';
+            if (el.tagName === 'SELECT') extra = ' options=' + JSON.stringify(Array.from(el.options).map(o => clean(o.text).slice(0, 40)).slice(0, 40));
+            if (type === 'radio' || type === 'checkbox') extra = ' value=' + JSON.stringify(el.value) + ' text=' + JSON.stringify(clean(el.parentElement ? el.parentElement.innerText : '').slice(0, 40));
+            if (type === 'submit' || type === 'button' || el.tagName === 'BUTTON') extra = ' text=' + JSON.stringify(clean(el.value || el.innerText).slice(0, 40));
+            out.push(`${visible(el) ? 'V' : '-'} ${type} id=${el.id} name=${el.name} label=${JSON.stringify(labelOf(el))}` +
+                     `${el.required ? ' required' : ''}${el.maxLength > 0 ? ' maxlength=' + el.maxLength : ''}${el.disabled ? ' disabled' : ''}${el.readOnly ? ' readonly' : ''}${extra}`);
+          });
+          return out.join(String.fromCharCode(10));
+        }
+        """;
 
     private static async Task<string?> TextOfAsync(IPage page, string? selector)
     {

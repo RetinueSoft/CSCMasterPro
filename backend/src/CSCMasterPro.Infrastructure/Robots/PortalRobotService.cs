@@ -11,7 +11,7 @@ public enum RobotState { NotStarted, Opening, WaitingForCaptcha, CheckingCaptcha
 
 /// CaptchaVersion changes every time a new CAPTCHA picture is ready (null: none).
 public record RobotStatus(string PortalKey, RobotState State, string Message, DateTimeOffset UpdatedAt,
-    int? CaptchaVersion = null, bool Visible = false, string? OpenServiceCode = null);
+    int? CaptchaVersion = null, bool Visible = false, string? OpenServiceCode = null, bool WaitingForOtp = false);
 
 public record OutlineItem(string Tag, string? Id, string? Name, string? Type, string? Cls, string? Text,
     string? Href, string? Onclick, List<string>? Options, bool Visible);
@@ -644,12 +644,17 @@ public sealed partial class PortalRobotService(IServiceScopeFactory scopes, Port
     }
 
     /// Portal message boxes ("Invalid Captcha", ...) are read, answered OK and shown in our app.
-    private void HookDialogs(IPage page) =>
+    private void HookDialogs(IPage page)
+    {
+        if (!_hooked.Add(page)) return;   // once per window
         page.Dialog += async (_, dialog) =>
         {
             _lastDialog = dialog.Message;
             try { await dialog.AcceptAsync(); } catch (PlaywrightException) { }
         };
+    }
+
+    private readonly HashSet<IPage> _hooked = [];
 
     private async Task CloseContextAsync()
     {

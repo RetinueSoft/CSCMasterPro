@@ -71,11 +71,27 @@ public class PortalRobotTests : IAsyncLifetime
               <tbody id="rows"><tr><td colspan="5">No records found.</td></tr></tbody>
             </table>
           </td></tr></table>
+          <div id="statusform:cntctdtl" style="display:none">
+            <input id="statusform:citAadharNo" /> <input id="statusform:citAapDOBInputDate" readonly />
+            <input type="submit" value="Generate OTP" onclick="document.getElementById('otpArea').style.display='block'; return false;" />
+            <span id="otpArea" style="display:none"><input id="statusform:otp_id" />
+              <input type="submit" value="Confirm OTP" onclick="confirmOtp(); return false;" /></span>
+          </div>
+          <table id="statusform:SubmitMsg"><tr><td id="msg"></td></tr></table>
           <table id="statusform:proceedBtn"><tr><td><input type="submit" value="Proceed" onclick="go(); return false;" /></td></tr></table>
         </td></tr></table>
         <script>
           function radio(i, v) {
-            return '<table id="statusform:table:' + i + ':canradioid"><tr><td><input type="radio" name="can" value="' + v + '" /></td></tr></table>';
+            return '<table id="statusform:table:' + i + ':canradioid"><tr><td><input type="radio" name="can" value="' + v + '" onchange="picked()" /></td></tr></table>';
+          }
+          // Picking a CAN: the citizen confirms with Aadhaar, date of birth and an OTP.
+          function picked() { document.getElementById('statusform:cntctdtl').style.display = 'block'; }
+          function confirmOtp() {
+            var ok = document.getElementById('statusform:otp_id').value === '123456'
+              && document.getElementById('statusform:citAadharNo').value === '234567890123'
+              && document.getElementById('statusform:citAapDOBInputDate').value === '15/08/1992';
+            document.getElementById('msg').innerText = ok ? 'You have Successfully verified OTP' : 'Invalid OTP';
+            window.otpOk = ok;
           }
           function find() {
             var a = document.getElementById('statusform:aadharNo').value;
@@ -90,7 +106,7 @@ public class PortalRobotTests : IAsyncLifetime
           }
           function go() {
             var r = document.querySelector('input[name=can]:checked');
-            if (r) location.href = 'apply.html?can=' + r.value;
+            if (r && window.otpOk) location.href = 'apply.html?can=' + r.value;
           }
         </script></body></html>
         """;
@@ -262,6 +278,177 @@ public class PortalRobotTests : IAsyncLifetime
         Assert.False(await PortalRobotService.IsErrorPageAsync(_robot.Page));
     }
 
+    // Shaped like the recorded canregistration.xhtml: lists that load after the one before
+    // changes (district > taluk > village), a gender list filled late, a read-only date box,
+    // Generate OTP / Confirm OTP, and Register (pressed only when the operator says).
+    private const string CanRegisterPage = """
+        <html><body><h1>CAN registration</h1>
+        <span style="color:red">Note: fields marked * are mandatory</span>
+        <input id="canreg:aadharnum" maxlength="12" />
+        <select id="canreg:appelation"><option value="">Please Select</option><option value="1">Selvi / செல்வி</option><option value="2">Thiru / திரு</option></select>
+        <input id="canreg:enappname" maxlength="100" /> <input id="canreg:tnappname" />
+        <select id="canreg:genderid"><option value="">Please Select</option></select>
+        <select id="canreg:maritalid"><option value="">Please Select</option><option value="U">Unmarried</option><option value="MA">Married</option></select>
+        <input id="canreg:dobInputDate" maxlength="10" readonly />
+        <select id="canreg:relation"><option value="">Please Select</option><option value="F">Father</option><option value="H">Husband</option></select>
+        <input id="canreg:enfatname" maxlength="100" /> <input id="canreg:tnfatname" />
+        <input id="canreg:enmthname" maxlength="100" /> <input id="canreg:tnmthname" />
+        <select id="canreg:religionid"><option value="">Please Select</option><option value="1">Hindu</option><option value="2">Muslim</option></select>
+        <select id="canreg:communityid"><option value="">Please Select</option><option value="BC">BC</option><option value="MBC">MBC</option></select>
+        <select id="canreg:cdistrictid" onchange="district(this.value)">
+          <option value="">Please Select</option><option value="20">Thanjavur</option><option value="21">Tiruvarur</option></select>
+        <select id="canreg:ctalukaid" onchange="later('canreg:cvillageid', [['501','Thirumakkottai - I'],['502','Keelapalayam - II']])"><option value="">Please Select</option></select>
+        <select id="canreg:cvillageid"><option value="">Please Select</option></select>
+        <input id="canreg:streetnum" maxlength="100" /> <input id="canreg:streetnumtm" maxlength="100" />
+        <input id="canreg:careaward" maxlength="100" /> <input id="canreg:buildnum" maxlength="15" /> <input id="canreg:cpin" maxlength="6" />
+        <input type="checkbox" id="canreg:sameadd" />
+        <div id="canreg:cntctdtl">
+          <input id="canreg:mobile" maxlength="10" />
+          <input type="submit" value="Generate OTP" onclick="sent(); return false;" />
+          <span id="otpArea" style="display:none"><input id="canreg:otp_id" />
+            <input type="submit" value="Confirm OTP" onclick="confirmOtp(); return false;" /></span>
+        </div>
+        <span id="errors"></span>
+        <input type="submit" id="canreg:register" value="Register" onclick="register(); return false;" />
+        <div id="done"></div>
+        <span id="note" style="color:red"></span>
+        <script>
+          function later(id, items) {
+            setTimeout(function () {
+              var s = document.getElementById(id);
+              s.innerHTML = '<option value="">Please Select</option>' + items.map(function (i) { return '<option value="' + i[0] + '">' + i[1] + '</option>'; }).join('');
+            }, 700);
+          }
+          function district(v) {
+            later('canreg:ctalukaid', v === '20' ? [['41','Orathanadu']] : [['31','Mannargudi'],['32','Thiruthuraipoondi']]);
+          }
+          setTimeout(function () {
+            document.getElementById('canreg:genderid').innerHTML =
+              '<option value="">Please Select</option><option value="M1">Male / ஆண்</option><option value="F1">Female / பெண்</option>';
+          }, 900);
+          function sent() {
+            if (document.getElementById('canreg:mobile').value.length !== 10) {
+              document.getElementById('errors').innerHTML = '<span class="rf-msg-det">Enter Mobile Number</span>'; return;
+            }
+            document.getElementById('errors').innerHTML = '';
+            document.getElementById('otpArea').style.display = 'inline';
+          }
+          function confirmOtp() {
+            var ok = document.getElementById('canreg:otp_id').value === '654321';
+            document.getElementById('errors').innerHTML = ok ? '' : '<span class="rf-msg-det">Invalid OTP</span>';
+            window.otpOk = ok;
+            // e-Sevai's standing note, in red, once the OTP is confirmed (not an error).
+            if (ok) document.getElementById('note').innerText =
+              'Aadhaar Number/Ration Card, Name and Date of Birth fields should not be editable once it is registered.';
+          }
+          function register() {
+            if (!window.otpOk) { document.getElementById('errors').innerHTML = '<span class="rf-msg-det">Verify OTP</span>'; return; }
+            if (document.getElementById('canreg:aadharnum').value === '345678901234') {
+              setTimeout(function () {
+                document.getElementById('done').innerHTML = '<span style="color:red">Can already register with Aadhaar Number:1330000000555</span>';
+              }, 1200);
+              return;
+            }
+            document.getElementById('done').innerHTML = 'Your CAN Number is 1330000000999 ' +
+              '<input type="submit" id="canreg:Proceed" value="Proceed" onclick="location.href=\'apply.html\'; return false;" />';
+          }
+        </script></body></html>
+        """;
+
+    [Fact]
+    public async Task Can_registration_is_checked_in_the_app_then_filled_otp_and_registered_on_the_operators_word()
+    {
+        File.WriteAllText(Path.Combine(_dir, "register.html"), CanRegisterPage);
+        await _robot.RunLoginAsync("tn.esevai", LocalMap(), Creds, default);
+        await _robot.SubmitCaptchaAsync("tn.esevai", "GOOD", default);
+        await _robot.OpenServiceAsync("tn.esevai", "REV-103", "Income Certificate", default);
+        await _robot.RegisterCanAsync("tn.esevai", default);
+
+        // 1. The form for the app: the portal's own choices, values guessed from the application.
+        var profile = new Dictionary<string, string>
+        {
+            ["aadhaar.number"] = "234567890123", ["gender"] = "M", ["name.en"] = "Ravi Kumar", ["name.ta"] = "ரவி குமார்",
+            ["dob"] = "1992-08-15", ["father_or_husband.name.en"] = "Murugan", ["father_or_husband.name.ta"] = "முருகன்",
+            ["address.district"] = "Thiruvarur", ["address.city"] = "Mannargudi(V)", ["address.street"] = "GANDHI STREET, Keelapalayam II",
+            ["address.ta.street"] = "காந்தி தெரு", ["address.door"] = "12", ["address.pincode"] = "614 001",
+        };
+        var form = (await _robot.OpenCanFormAsync(profile, null, default)).Value!;
+        var f = form.Fields.ToDictionary(x => x.Name);
+        Assert.Equal("edit", form.Stage);
+        Assert.Equal(("2", "M1", "F"), (f["appellation"].Value, f["gender"].Value, f["relation"].Value));   // Thiru, Male (late list), Father
+        Assert.Equal(("21", "31", "502"), (f["district"].Value, f["taluk"].Value, f["village"].Value));    // Tiruvarur > Mannargudi > Keelapalayam - II
+        Assert.Contains(f["taluk"].Options!, o => o.Text == "Thiruthuraipoondi");                         // loaded after the district
+        Assert.Null(f["marital"].Value);                                                                    // the operator picks
+        Assert.False(f.ContainsKey("occupation"));                                                          // not on the live form
+        Assert.Equal(("1992-08-15", "614001", "true"), (f["dob"].Value, f["pincode"].Value, f["sameAddress"].Value));
+
+        // 2. The operator picks another district: the taluk list follows.
+        var lists = (await _robot.ChooseCanOptionAsync("district", "20", default)).Value!.ToDictionary(x => x.Name);
+        Assert.Equal(["Orathanadu"], lists["taluk"].Options!.Select(o => o.Text));
+        await _robot.ChooseCanOptionAsync("district", "21", default);
+
+        // 3. Fill and send the OTP (no mobile first: the portal's message comes back).
+        var values = form.Fields.Where(x => x.Value is not null).ToDictionary(x => x.Name, x => x.Value!);
+        values["marital"] = "MA";
+        values["religion"] = "1";
+        values["community"] = "BC";
+        var noMobile = (await _robot.FillCanAndSendOtpAsync(values, default)).Value!;
+        Assert.Equal("edit", noMobile.Stage);
+        Assert.Contains("Enter Mobile Number", noMobile.Message);
+        values["mobile"] = "9876543210";
+        var sent = (await _robot.FillCanAndSendOtpAsync(values, default)).Value!;
+        Assert.True(sent.Stage == "otp", sent.Message);
+
+        var page = _robot.Page!;
+        async Task<string> V(string id) => await page.InputValueAsync($"[id='{id}']");
+        Assert.Equal(("234567890123", "Ravi Kumar", "15/08/1992"), (await V("canreg:aadharnum"), await V("canreg:enappname"), await V("canreg:dobInputDate")));
+        Assert.Equal(("21", "31", "502", "MA"), (await V("canreg:cdistrictid"), await V("canreg:ctalukaid"), await V("canreg:cvillageid"), await V("canreg:maritalid")));
+        Assert.True(await page.IsCheckedAsync("[id='canreg:sameadd']"));
+
+        // 4. OTP typed by the operator.
+        Assert.Equal("otp", (await _robot.ConfirmCanOtpAsync("111111", default)).Value!.Stage);
+        var confirmed = (await _robot.ConfirmCanOtpAsync("654321", default)).Value!;
+        Assert.Equal("register", confirmed.Stage);
+        Assert.Equal("", await page.InnerTextAsync("#done"));                // Register not pressed yet
+
+        // 5. The operator pressed "Register on e-Sevai".
+        var done = (await _robot.SubmitCanRegistrationAsync(default)).Value!;
+        Assert.Equal(("done", "1330000000999"), (done.Stage, done.CanNumber));
+        Assert.Contains("apply.html", _robot.Page!.Url);                     // went on with Proceed
+    }
+
+    [Fact]
+    public async Task Can_registration_for_an_aadhaar_that_has_a_can_returns_that_can_not_a_new_one()
+    {
+        File.WriteAllText(Path.Combine(_dir, "register.html"), CanRegisterPage);
+        await _robot.RunLoginAsync("tn.esevai", LocalMap(), Creds, default);
+        await _robot.SubmitCaptchaAsync("tn.esevai", "GOOD", default);
+        await _robot.OpenServiceAsync("tn.esevai", "REV-103", "Income Certificate", default);
+        await _robot.RegisterCanAsync("tn.esevai", default);
+        await _robot.OpenCanFormAsync(new Dictionary<string, string>(), null, default);
+
+        Assert.Equal("otp", (await _robot.FillCanAndSendOtpAsync(
+            new Dictionary<string, string> { ["aadhaar"] = "345678901234", ["mobile"] = "9876543210" }, default)).Value!.Stage);
+        Assert.Equal("register", (await _robot.ConfirmCanOtpAsync("654321", default)).Value!.Stage);
+
+        var result = (await _robot.SubmitCanRegistrationAsync(default)).Value!;
+        Assert.Equal(("exists", "1330000000555"), (result.Stage, result.CanNumber));
+        Assert.Contains("Can already register", result.Message);
+        Assert.DoesNotContain("mandatory", result.Message);                  // red notes are not errors
+        Assert.DoesNotContain("should not be editable", result.Message);
+
+        // Pressed again while e-Sevai still shows the error from the first try: the same answer.
+        var again = (await _robot.SubmitCanRegistrationAsync(default)).Value!;
+        Assert.Equal(("exists", "1330000000555"), (again.Stage, again.CanNumber));
+
+        // "Use CAN": back from the registration form to the CAN search page, and search there.
+        Assert.Equal("register", await _robot.CanPlaceAsync("tn.esevai"));
+        Assert.True(await _robot.BackToCanSearchAsync("tn.esevai"));
+        Assert.Equal("search", await _robot.CanPlaceAsync("tn.esevai"));
+        var found = (await _robot.SearchCanAsync("tn.esevai", "234567890123", default)).Value!;
+        Assert.Equal(2, found.Rows.Count);
+    }
+
     [Fact]
     public async Task Can_search_shows_every_can_masks_aadhaar_and_selects_the_picked_row()
     {
@@ -277,9 +464,25 @@ public class PortalRobotTests : IAsyncLifetime
         Assert.All(found.Rows, r => Assert.DoesNotContain("234567890123", string.Join(" ", r.Cells)));
         Assert.Contains("XXXX XXXX 0123", found.Rows[0].Cells);
 
-        var picked = await _robot.SelectCanAsync("tn.esevai", 1, default);   // second CAN
-        Assert.Contains("1330000000102", picked.Value!.Message);
+        // Second CAN: the portal asks the citizen's OTP (Aadhaar + date of birth filled by the robot).
+        var picked = (await _robot.SelectCanAsync("tn.esevai", 1, "234567890123", "1992-08-15", default)).Value!;
+        Assert.True(picked.WaitingForOtp, picked.Message);
+        Assert.Contains("1330000000102", picked.Message);
+
+        var wrong = (await _robot.ConfirmSelectOtpAsync("tn.esevai", "111111", default)).Value!;
+        Assert.True(wrong.WaitingForOtp);
+        Assert.Contains("Invalid OTP", wrong.Message);
+
+        var done = (await _robot.ConfirmSelectOtpAsync("tn.esevai", "123456", default)).Value!;
+        Assert.False(done.WaitingForOtp, done.Message);
+        Assert.Equal("1330000000102", _robot.SelectedCan);
         Assert.Contains("apply.html?can=2", _robot.Page!.Url);
+
+        // The window moved on to the application form: opening the service again gets back
+        // to the CAN page (what Search CAN / Register new CAN do then).
+        Assert.Equal("other", await _robot.CanPlaceAsync("tn.esevai"));
+        await _robot.OpenServiceAsync("tn.esevai", "REV-103", "Income Certificate", default);
+        Assert.Equal("search", await _robot.CanPlaceAsync("tn.esevai"));
     }
 
     [Fact]

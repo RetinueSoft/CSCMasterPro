@@ -455,9 +455,12 @@ String applicationStatusLabel(String s) => switch (s) {
 
 /// The portal robot's state (login).
 class RobotStatus {
-  RobotStatus(this.state, this.message, this.captchaVersion, this.visible, [this.openServiceCode]);
-  factory RobotStatus.fromJson(Map<String, dynamic> j) =>
-      RobotStatus(j['state'], j['message'], j['captchaVersion'], j['visible'] ?? false, j['openServiceCode']);
+  RobotStatus(this.state, this.message, this.captchaVersion, this.visible, [this.openServiceCode, this.waitingForOtp = false]);
+  factory RobotStatus.fromJson(Map<String, dynamic> j) => RobotStatus(
+      j['state'], j['message'], j['captchaVersion'], j['visible'] ?? false, j['openServiceCode'], j['waitingForOtp'] ?? false);
+
+  /// The portal sent the citizen an OTP (picking a CAN); the operator types it in the app.
+  final bool waitingForOtp;
 
   /// The service whose form the robot has open on the portal (e.g. REV-103).
   final String? openServiceCode;
@@ -503,4 +506,40 @@ class AgentStatus {
   final String? folder;
   final bool folderWritable;
   final String? version;
+}
+
+/// A portal form shown in the app (CAN registration): fields with the portal's own choices.
+/// stage: edit > otp > register > done.
+class PortalForm {
+  PortalForm(this.fields, this.stage, this.message, this.canNumber);
+  factory PortalForm.fromJson(Map<String, dynamic> j) => PortalForm(
+      [for (final f in j['fields'] ?? []) PortalFormField.fromJson(f)], j['stage'], j['message'] ?? '', j['canNumber']);
+  final List<PortalFormField> fields;
+  final String stage;
+  final String message;
+  final String? canNumber;
+}
+
+class PortalFormField {
+  PortalFormField(this.name, this.label, this.kind, this.value, this.options, this.required);
+  factory PortalFormField.fromJson(Map<String, dynamic> j) => PortalFormField(
+        j['name'],
+        j['label'],
+        j['kind'],
+        j['value'],
+        j['options'] == null ? null : [for (final o in j['options']) FormOption(o['value'], o['text'])],
+        j['required'] ?? false,
+      );
+  final String name;
+  final String label;
+  final String kind; // text, digits, select, date, check
+  final String? value;
+  final List<FormOption>? options;
+  final bool required;
+}
+
+class FormOption {
+  FormOption(this.value, this.text);
+  final String value;
+  final String text;
 }

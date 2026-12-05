@@ -45,10 +45,24 @@ public static class ApplicationEndpoints
         // CAN step on the portal: search by Aadhaar, pick a row, or register a new CAN.
         group.MapPost("/{id:guid}/can/search", async (Guid id, CanSearchRequest r, HttpContext http, CanStepService s, CancellationToken ct) =>
             (await s.SearchAsync(id, r.Aadhaar, http.User.UserId(), ct)).ToHttpResult());
-        group.MapPost("/{id:guid}/can/select", async (Guid id, CanSelectRequest r, CanStepService s, CancellationToken ct) =>
-            (await s.SelectAsync(id, r.Index, ct)).ToHttpResult());
-        group.MapPost("/{id:guid}/can/register", async (CanStepService s, CancellationToken ct) =>
-            (await s.RegisterAsync(ct)).ToHttpResult());
+        group.MapPost("/{id:guid}/can/select", async (Guid id, CanSelectRequest r, HttpContext http, CanStepService s, CancellationToken ct) =>
+            (await s.SelectAsync(id, r.Index, http.User.UserId(), ct)).ToHttpResult());
+        // The citizen's OTP for the picked CAN, typed by the operator.
+        group.MapPost("/{id:guid}/can/select/otp", async (Guid id, OtpRequest r, CanStepService s, CancellationToken ct) =>
+            (await s.ConfirmSelectOtpAsync(id, r.Otp, ct)).ToHttpResult());
+
+        // CAN registration through the form in the app: open (portal choices + application
+        // values), change a list, fill + send OTP, confirm OTP, Register (operator's button).
+        group.MapPost("/{id:guid}/can/register", async (Guid id, HttpContext http, CanStepService s, CancellationToken ct) =>
+            (await s.OpenRegistrationAsync(id, http.User.UserId(), ct)).ToHttpResult());
+        group.MapPost("/{id:guid}/can/register/choose", async (PortalFormChoiceRequest r, CanStepService s, CancellationToken ct) =>
+            (await s.ChooseAsync(r, ct)).ToHttpResult());
+        group.MapPost("/{id:guid}/can/register/fill", async (Guid id, PortalFormFillRequest r, HttpContext http, CanStepService s, CancellationToken ct) =>
+            (await s.FillAsync(id, r, http.User.UserId(), ct)).ToHttpResult());
+        group.MapPost("/{id:guid}/can/register/otp", async (OtpRequest r, CanStepService s, CancellationToken ct) =>
+            (await s.ConfirmOtpAsync(r.Otp, ct)).ToHttpResult());
+        group.MapPost("/{id:guid}/can/register/submit", async (Guid id, CanStepService s, CancellationToken ct) =>
+            (await s.SubmitRegistrationAsync(id, ct)).ToHttpResult());
 
         // The operator's corrections to what was read from one upload.
         group.MapPut("/{id:guid}/files/{jobDocumentId:guid}/fields", async (

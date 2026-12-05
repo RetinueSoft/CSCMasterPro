@@ -10,6 +10,7 @@ import '../../core_engine/models.dart';
 import '../../foundation/api_client.dart';
 import '../widgets/common.dart';
 import '../widgets/image_viewer.dart';
+import 'can_registration_dialog.dart';
 
 /// One application: upload each needed document into its slot (grouped by whose
 /// document it is; two-sided ones have Front and Back), see what was read, and log in
@@ -568,6 +569,8 @@ class _CanCardState extends ConsumerState<_CanCard> {
   String? _aadhaarError;
   bool _working = false;
   bool _typeOther = false;   // search with a number typed here instead of the uploaded one
+  bool _waitingOtp = false;  // picked a CAN; e-Sevai sent the citizen an OTP
+  final _otp = TextEditingController();
 
   @override
   void initState() {
@@ -584,6 +587,7 @@ class _CanCardState extends ConsumerState<_CanCard> {
   @override
   void dispose() {
     _aadhaar.dispose();
+    _otp.dispose();
     super.dispose();
   }
 
@@ -609,14 +613,55 @@ class _CanCardState extends ConsumerState<_CanCard> {
 
   void _select(CanRow row) => _do(() async {
         final s = await ref.read(applicationRepositoryProvider).selectCan(widget.application.id, _result!.rows.indexOf(row));
-        if (mounted) setState(() => (_result = null, _message = s.message));
-        widget.onChanged();
+        if (!mounted) return;
+        setState(() => (_waitingOtp = s.waitingForOtp, _message = s.message, _result = s.waitingForOtp ? _result : null));
+        if (!s.waitingForOtp) widget.onChanged();
       });
 
-  void _register() => _do(() async {
-        final s = await ref.read(applicationRepositoryProvider).registerCan(widget.application.id);
-        if (mounted) setState(() => (_result = null, _message = s.message));
+  void _confirmSelectOtp() => _do(() async {
+        final s = await ref.read(applicationRepositoryProvider).confirmSelectOtp(widget.application.id, _otp.text.trim());
+        if (!mounted) return;
+        setState(() => (_waitingOtp = s.waitingForOtp, _message = s.message, _result = s.waitingForOtp ? _result : null));
+        if (!s.waitingForOtp) {
+          _otp.clear();
+          widget.onChanged();
+        }
       });
+
+  /// Opens e-Sevai's registration form and shows it here to check (reading e-Sevai's lists
+  /// takes a little while).
+  void _register() => _do(() async {
+        setState(() => _message = 'Opening the CAN registration form on e-Sevai and reading its lists…');
+        final form = await ref.read(applicationRepositoryProvider).openCanRegistration(widget.application.id);
+        if (!mounted) return;
+        setState(() => (_result = null, _message = null));
+        final can = await showDialog<String?>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => CanRegistrationDialog(applicationId: widget.application.id, form: form),
+        );
+        if (!mounted || can == null) return;
+        // Next step: search the CAN on e-Sevai and use it (the new one, or the one e-Sevai
+        // says this Aadhaar already has).
+        await _searchAndUse(can);
+      });
+
+  Future<void> _searchAndUse(String can) async {
+    final repo = ref.read(applicationRepositoryProvider);
+    setState(() => _message = 'Searching the CAN on e-Sevai…');
+    final r = await repo.searchCan(widget.application.id, null);
+    if (!mounted) return;
+    setState(() => (_result = r, _message = r.message));
+    final row = r.rows.where((x) => can.isNotEmpty && x.canNumber == can).firstOrNull ?? (r.rows.length == 1 ? r.rows.first : null);
+    if (row == null) {
+      setState(() => _message = '${r.message} Pick the CAN to use.');
+      return;
+    }
+    final s = await repo.selectCan(widget.application.id, r.rows.indexOf(row));
+    if (!mounted) return;
+    setState(() => (_waitingOtp = s.waitingForOtp, _message = s.message, _result = s.waitingForOtp ? _result : null));
+    if (!s.waitingForOtp) widget.onChanged();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -669,6 +714,23 @@ class _CanCardState extends ConsumerState<_CanCard> {
             ),
             if (_working) const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
           ]),
+          if (_waitingOtp)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Wrap(spacing: 12, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                SizedBox(
+                  width: 200,
+                  child: TextField(
+                    controller: _otp,
+                    keyboardType: TextInputType.number,
+                    enabled: !_working,
+                    decoration: const InputDecoration(labelText: "OTP sent to the CAN's mobile", isDense: true),
+                    onSubmitted: (_) => _confirmSelectOtp(),
+                  ),
+                ),
+                FilledButton(onPressed: _working ? null : _confirmSelectOtp, child: const Text('Confirm OTP')),
+              ]),
+            ),
           if (_working && _result == null)
             const Padding(padding: EdgeInsets.only(top: 8), child: Text('Searching CAN on e-Sevai…')),
           if (_message != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_message!)),

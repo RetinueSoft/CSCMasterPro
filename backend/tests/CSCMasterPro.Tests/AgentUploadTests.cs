@@ -126,6 +126,32 @@ public class AgentUploadTests : IDisposable
     }
 
     [Fact]
+    public async Task Applicant_details_for_portal_forms_come_from_all_uploads_typed_first()
+    {
+        var (db, apps, agent, a) = await Setup();
+        await using var _ = db;
+        var number = TestHost.MakeAadhaar("23456789012");
+        agent.Next = new AgentReading(false, @"D:\x\aadhaar-front.jpg", "f.jpg", "image/jpeg", DocumentType.AadhaarCard,
+            [F("name.en", "Ravi Kumar"), F("dob", "1992-08-15")], [], null, number, null);
+        var front = (await apps.UploadFromAgentAsync(a.Id, "aadhaar", DocumentSide.Front, _host.UserId, default)).Value!
+            .Slots.Single(s => s.DocumentKey == "aadhaar" && s.Side == DocumentSide.Front).Upload!;
+        agent.Next = new AgentReading(false, @"D:\x\aadhaar-back.jpg", "b.jpg", "image/jpeg", DocumentType.AadhaarCard,
+            [F("address.district", "Salem"), F("address.pincode", "636001")], [], null, null, null);
+        await apps.UploadFromAgentAsync(a.Id, "aadhaar", DocumentSide.Back, _host.UserId, default);
+        // The operator corrects the name and adds the mobile on the front.
+        await apps.CorrectFieldsAsync(a.Id, front.Id, new CorrectFieldsRequest(
+            [new("name.en", "Ravi Kumar S"), new("dob", "1992-08-15"), new("mobile", "9876543210")]), _host.UserId, default);
+
+        var values = (await apps.ApplicantValuesAsync(a.Id, _host.UserId, default)).Value!;
+
+        Assert.Equal("Ravi Kumar S", values["name.en"]);
+        Assert.Equal("9876543210", values["mobile"]);
+        Assert.Equal(("Salem", "636001"), (values["address.district"], values["address.pincode"]));
+        Assert.Equal(number, values["aadhaar.number"]);
+        Assert.Contains(await db.AuditEntries.ToListAsync(), e => e.Action == "aadhaar.used_for_can_search");
+    }
+
+    [Fact]
     public async Task Agent_key_is_checked_by_its_hash()
     {
         await using var db = _host.NewDb();

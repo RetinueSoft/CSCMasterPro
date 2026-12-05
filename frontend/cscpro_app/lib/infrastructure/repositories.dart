@@ -200,8 +200,33 @@ class ApplicationRepository {
   Future<RobotStatus> selectCan(String id, int index) => _api.call(
       (d) => d.post('/api/applications/$id/can/select', data: {'index': index}), (data) => RobotStatus.fromJson(data));
 
-  Future<RobotStatus> registerCan(String id) =>
-      _api.call((d) => d.post('/api/applications/$id/can/register'), (data) => RobotStatus.fromJson(data));
+  /// The citizen's OTP for the picked CAN.
+  Future<RobotStatus> confirmSelectOtp(String id, String otp) => _api.call(
+      (d) => d.post('/api/applications/$id/can/select/otp', data: {'otp': otp}), (data) => RobotStatus.fromJson(data));
+
+  /// Opens e-Sevai's CAN registration form; returns its fields with the portal's choices and
+  /// the values from the application (reading every list takes a while).
+  Future<PortalForm> openCanRegistration(String id) => _api.call(
+      (d) => d.post('/api/applications/$id/can/register', options: Options(receiveTimeout: const Duration(minutes: 3))),
+      (data) => PortalForm.fromJson(data));
+
+  /// A list changed in the app: the lists after it, as the portal has them now.
+  Future<List<PortalFormField>> chooseCanOption(String id, String field, String value) => _api.call(
+      (d) => d.post('/api/applications/$id/can/register/choose', data: {'field': field, 'value': value}),
+      (data) => [for (final f in data) PortalFormField.fromJson(f)]);
+
+  /// Fill e-Sevai with the checked details and send the OTP.
+  Future<PortalForm> fillCanRegistration(String id, Map<String, String> values) => _api.call(
+      (d) => d.post('/api/applications/$id/can/register/fill',
+          data: {'values': values}, options: Options(receiveTimeout: const Duration(minutes: 3))),
+      (data) => PortalForm.fromJson(data));
+
+  Future<PortalForm> confirmCanOtp(String id, String otp) => _api.call(
+      (d) => d.post('/api/applications/$id/can/register/otp', data: {'otp': otp}), (data) => PortalForm.fromJson(data));
+
+  /// The operator pressed "Register on e-Sevai".
+  Future<PortalForm> submitCanRegistration(String id) => _api.call(
+      (d) => d.post('/api/applications/$id/can/register/submit'), (data) => PortalForm.fromJson(data));
 
   Future<Uint8List> file(String id, String uploadId) => _api.call(
       (d) => d.get('/api/applications/$id/files/$uploadId', options: Options(responseType: ResponseType.bytes)),

@@ -119,3 +119,91 @@ public static class PortalCanPages
             @"text=/no\s+record/i"),
     };
 }
+
+/// How a form field is filled.
+public enum FormFieldKind
+{
+    Text,         // typed as is (cut to the field's maxlength)
+    Digits,       // only the digits (Aadhaar, pincode, mobile)
+    Select,       // dropdown: the portal's options; the app shows them, the robot picks by value
+    Date,         // date picker: yyyy-MM-dd in the app, dd/MM/yyyy on the portal
+    Check,        // tick box ("true" = ticked)
+}
+
+/// How a value is guessed from the application before the operator checks it.
+public enum FormGuess { None, Closest, Gender, Appellation, Relationship }
+
+/// One form field: its name (shared by app and robot), label, where it is (recorded
+/// selector), what fills it (profile keys, the first with a value) and how the value is
+/// matched to a dropdown option.
+public record FormField(
+    string Name, string Label, string Selector, FormFieldKind Kind, string[] Keys,
+    bool Required = false, FormGuess Guess = FormGuess.None);
+
+/// Recorded form maps. The robot presses a portal's final button only when the operator
+/// presses the matching button in the app.
+public static class PortalFormMaps
+{
+    /// Applicant's full Aadhaar number (filled from the encrypted number, not a profile field).
+    public const string AadhaarKey = CanonicalKeys.AadhaarNumber;
+
+    /// tnedistrict canregistration.xhtml: RECORDED from the live form on 2026-12-05 (and the
+    /// shop's earlier automation, JayamCSC). Order matters: lists load after the one before
+    /// them changes (district > taluk > village; appellation / religion may fill others).
+    public static readonly IReadOnlyList<FormField> TnCanRegistration =
+    [
+        new("aadhaar", "Aadhaar Number", "[id='canreg:aadharnum']", FormFieldKind.Digits, [AadhaarKey], true),
+        new("appellation", "Appellation", "[id='canreg:appelation']", FormFieldKind.Select, [CanonicalKeys.Gender], true, FormGuess.Appellation),
+        new("nameEn", "Applicant Name", "[id='canreg:enappname']", FormFieldKind.Text, [CanonicalKeys.NameEn], true),
+        new("nameTa", "விண்ணப்பதாரர் பெயர்", "[id='canreg:tnappname']", FormFieldKind.Text, [CanonicalKeys.NameTa], true),
+        new("gender", "Gender / பாலினம்", "[id='canreg:genderid']", FormFieldKind.Select, [CanonicalKeys.Gender], true, FormGuess.Gender),
+        new("marital", "Marital Status / திருமண நிலை", "[id='canreg:maritalid']", FormFieldKind.Select, [], true),
+        new("dob", "Date Of Birth / பிறந்த தேதி", "canreg:dob", FormFieldKind.Date, [CanonicalKeys.Dob], true),
+        new("relation", "Relationship / உறவு", "[id='canreg:relation']", FormFieldKind.Select,
+            [CanonicalKeys.FatherNameEn, CanonicalKeys.SpouseNameEn], true, FormGuess.Relationship),
+        new("relationNameEn", "Father / Husband / Guardian / Mother Name", "[id='canreg:enfatname']", FormFieldKind.Text,
+            [CanonicalKeys.FatherOrHusbandEn, CanonicalKeys.FatherNameEn, CanonicalKeys.SpouseNameEn], true),
+        new("relationNameTa", "தந்தை / கணவர் / பாதுகாவலர் / தாயின் பெயர்", "[id='canreg:tnfatname']", FormFieldKind.Text,
+            [CanonicalKeys.FatherOrHusbandTa, CanonicalKeys.FatherNameTa], true),
+        new("motherEn", "Mother Name", "[id='canreg:enmthname']", FormFieldKind.Text, [CanonicalKeys.MotherNameEn]),
+        new("motherTa", "தாயின் பெயர்", "[id='canreg:tnmthname']", FormFieldKind.Text, []),
+        new("religion", "Religion / மதம்", "[id='canreg:religionid']", FormFieldKind.Select, [CanonicalKeys.Religion], true, FormGuess.Closest),
+        new("community", "Community / சாதி", "[id='canreg:communityid']", FormFieldKind.Select, [CanonicalKeys.Community], true, FormGuess.Closest),
+        // Occupation: in the older JayamCSC form, not on the live form recorded 2026-12-05 (shown only if present).
+        new("occupation", "Occupation / தொழில்", "[id='canreg:occupationid']", FormFieldKind.Select, []),
+        new("district", "District / மாவட்டம்", "[id='canreg:cdistrictid']", FormFieldKind.Select, [CanonicalKeys.AddressDistrict], true, FormGuess.Closest),
+        new("taluk", "Taluk / வட்டம்", "[id='canreg:ctalukaid']", FormFieldKind.Select,
+            [CanonicalKeys.AddressTaluk, CanonicalKeys.AddressCity], true, FormGuess.Closest),
+        new("village", "Revenue Village / கிராமம்", "[id='canreg:cvillageid']", FormFieldKind.Select,
+            [CanonicalKeys.AddressVillage, CanonicalKeys.AddressCity, CanonicalKeys.AddressStreet], true, FormGuess.Closest),
+        new("streetEn", "Street Name / No. / Hamlet", "[id='canreg:streetnum']", FormFieldKind.Text, [CanonicalKeys.AddressStreet], true),
+        new("streetTa", "தெரு பெயர் / எண் / குக்கிராமம்", "[id='canreg:streetnumtm']", FormFieldKind.Text, [CanonicalKeys.AddressTaStreet], true),
+        new("area", "Area or Ward No. / Name", "[id='canreg:careaward']", FormFieldKind.Text, [CanonicalKeys.AddressLocality]),
+        new("door", "Building / Door / Flat No.", "[id='canreg:buildnum']", FormFieldKind.Text, [CanonicalKeys.AddressDoor], true),
+        new("pincode", "Pin Code / அஞ்சல் எண்", "[id='canreg:cpin']", FormFieldKind.Digits,
+            [CanonicalKeys.AddressPincode, CanonicalKeys.AddressTaPincode], true),
+        new("sameAddress", "Permanent address same as above", "[id='canreg:sameadd']", FormFieldKind.Check, []),
+        new("mobile", "Mobile Number / தொலைபேசி எண்", "[id='canreg:mobile']", FormFieldKind.Digits, [CanonicalKeys.Mobile], true),
+    ];
+
+    /// CAN registration buttons and messages (recorded; JayamCSC used the same).
+    public const string CanRegContactBox = "[id='canreg:cntctdtl']";
+    // The OTP buttons, found by their text anywhere on the form (their ids are generated).
+    public const string GenerateOtpButton = "input[type=submit][value*='Generate OTP' i], input[type=button][value*='Generate OTP' i], button:has-text('Generate OTP')";
+    public const string ConfirmOtpButton = "input[type=submit][value*='Confirm OTP' i], input[type=button][value*='Confirm OTP' i], button:has-text('Confirm OTP')";
+    public const string CanRegOtpBox = "[id='canreg:otp_id']";
+    public const string CanRegRegisterButton = "[id='canreg:register']";
+    public const string CanRegProceedButton = "[id='canreg:Proceed']";
+    public const string CanRegFailedMessage = "[id='canreg:failedMessage']";
+
+    /// Existing CAN on the search page: after picking a row, Aadhaar + date of birth, then OTP.
+    public const string CanSelectAadhaar = "[id='statusform:citAadharNo']";
+    public const string CanSelectDob = "statusform:citAapDOB";
+    public const string CanSelectContactBox = "[id='statusform:cntctdtl']";
+    public const string CanSelectOtpBox = "[id='statusform:otp_id']";
+    public const string CanSelectMessage = "[id='statusform:SubmitMsg']";
+    public const string CanSelectProceed = "[id='statusform:proceedBtn'] input[value='Proceed']";
+
+    /// Field messages on RichFaces pages.
+    public const string PortalErrorMessages = ".rf-msg-det";
+}
