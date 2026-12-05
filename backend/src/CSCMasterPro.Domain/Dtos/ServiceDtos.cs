@@ -136,7 +136,8 @@ public record CreateApplicationRequest(string ServiceKey, IReadOnlyDictionary<st
 public record UploadedDocument(
     Guid Id, string FileName, string ContentType, CSCMasterPro.Domain.Entities.DocumentType DetectedType,
     string? AadhaarMasked, IReadOnlyList<ExtractedField> Fields, IReadOnlyList<string> Warnings, DateTimeOffset UploadedAt,
-    string? OcrText = null, bool FullAadhaarKnown = false);
+    string? OcrText = null, bool FullAadhaarKnown = false, bool OnShopPc = false);
+// OnShopPc: the image is kept by the Shop Agent on the shop PC; it opens in the agent's window.
 
 /// The operator's corrections to what was read from one upload. A field with an empty
 /// value is removed.
@@ -154,7 +155,8 @@ public record ApplicationDto(
     Guid Id, string ServiceKey, string ServiceCode, string ServiceName, CSCMasterPro.Domain.Entities.JobStatus Status,
     IReadOnlyDictionary<string, string> Answers, IReadOnlyList<UploadSlot> Slots,
     int RequiredSlots, int RequiredUploaded, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
-    string? AadhaarMasked = null, bool FullAadhaarKnown = false, string? CanNumber = null);
+    string? AadhaarMasked = null, bool FullAadhaarKnown = false, string? CanNumber = null, string? FolderPath = null);
+// FolderPath: where plain copies of this application's uploads are kept on this PC.
 // AadhaarMasked / FullAadhaarKnown: from the uploaded Aadhaar (the full number never leaves the server).
 // RequiredSlots / RequiredUploaded count only "at the start" documents; "before payment"
 // documents are asked for at the payment step.

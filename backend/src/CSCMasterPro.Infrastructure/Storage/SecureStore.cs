@@ -86,4 +86,7 @@ public class StorageOptions
     public int RetentionDays { get; set; } = 90;
     /// Hours a scan that was never saved to a customer is kept.
     public int UnsavedScanHours { get; set; } = 24;
+    /// Folder for the plain copies of application uploads (one folder per application);
+    /// empty: {Root}/applications. A relative path is taken from Root.
+    public string ApplicationsFolder { get; set; } = "";
 }

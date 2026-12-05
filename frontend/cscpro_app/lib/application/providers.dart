@@ -58,6 +58,11 @@ final customerRepositoryProvider = Provider((ref) => CustomerRepository(ref.watc
 final settingsRepositoryProvider = Provider((ref) => SettingsRepository(ref.watch(apiClientProvider)));
 final serviceRepositoryProvider = Provider((ref) => ServiceRepository(ref.watch(apiClientProvider)));
 final applicationRepositoryProvider = Provider((ref) => ApplicationRepository(ref.watch(apiClientProvider)));
+
+final agentRepositoryProvider = Provider((ref) => AgentRepository(ref.watch(apiClientProvider)));
+
+/// Is the Shop Agent connected? (refresh with ref.invalidate)
+final agentStatusProvider = FutureProvider.autoDispose<AgentStatus>((ref) => ref.watch(agentRepositoryProvider).status());
 final portalRepositoryProvider = Provider((ref) => PortalRepository(ref.watch(apiClientProvider)));
 
 final applicationListProvider =

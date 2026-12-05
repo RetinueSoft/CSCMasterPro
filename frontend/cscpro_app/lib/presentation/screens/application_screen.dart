@@ -1,8 +1,8 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../application/providers.dart';
@@ -46,6 +46,22 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
   String _slotId(UploadSlot s) => '${s.documentKey}/${s.side}';
 
   Future<void> _upload(UploadSlot slot) async {
+    // Shop Agent connected: the file dialog opens on the shop PC and the image stays there.
+    final agent = await ref.read(agentStatusProvider.future).catchError((_) => AgentStatus(false, null, null, false, null));
+    if (agent.online) {
+      if (!mounted) return;
+      setState(() => _busy.add(_slotId(slot)));
+      showMessage(context, '${slot.name}: choose the file in the window that opened on ${agent.machineName ?? 'the shop PC'}.');
+      try {
+        final a = await ref.read(applicationRepositoryProvider).uploadViaAgent(widget.id, slot);
+        if (mounted) setState(() => _app = a);
+      } catch (e) {
+        if (mounted) showMessage(context, '${slot.name}: $e', error: true);
+      } finally {
+        if (mounted) setState(() => _busy.remove(_slotId(slot)));
+      }
+      return;
+    }
     final picked = await FilePicker.platform.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['jpg', 'jpeg', 'png', 'webp', 'pdf'],
@@ -61,6 +77,16 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
       if (mounted) showMessage(context, '${slot.name}: $e', error: true);
     } finally {
       if (mounted) setState(() => _busy.remove(_slotId(slot)));
+    }
+  }
+
+  /// Opens an upload kept on the shop PC in the agent's viewer window.
+  Future<void> _openOnShopPc(UploadedDocument up) async {
+    try {
+      await ref.read(applicationRepositoryProvider).viewOnAgent(widget.id, up.id);
+      if (mounted) showMessage(context, 'Opened ${up.fileName} in the agent window on the shop PC.');
+    } catch (e) {
+      if (mounted) showMessage(context, '$e', error: true);
     }
   }
 
@@ -80,7 +106,7 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
   Future<void> _check(UploadSlot slot) async {
     final up = slot.upload!;
     Uint8List? bytes;
-    if (up.contentType != 'application/pdf') {
+    if (up.contentType != 'application/pdf' && !up.onShopPc) {
       try {
         bytes = await ref.read(applicationRepositoryProvider).file(widget.id, up.id);
       } catch (_) {/* show the details without the picture */}
@@ -102,6 +128,10 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
 
   Future<void> _view(UploadSlot slot) async {
     final up = slot.upload!;
+    if (up.onShopPc) {
+      await _openOnShopPc(up);
+      return;
+    }
     if (up.contentType == 'application/pdf') {
       showMessage(context, 'PDF preview is not available yet: ${up.fileName}');
       return;
@@ -157,6 +187,27 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
                 LinearProgressIndicator(value: a.requiredSlots == 0 ? 1 : a.requiredUploaded / a.requiredSlots),
                 const SizedBox(height: 6),
                 Text('${a.requiredUploaded} of ${a.requiredSlots} required uploads done'),
+                if (a.folderPath != null) ...[
+                  const SizedBox(height: 4),
+                  Row(children: [
+                    const Icon(Icons.folder_outlined, size: 16),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: SelectableText('Images saved in ${a.folderPath}',
+                          style: theme.textTheme.bodySmall),
+                    ),
+                    IconButton(
+                      tooltip: 'Copy folder path',
+                      iconSize: 16,
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.copy),
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: a.folderPath!));
+                        showMessage(context, 'Folder path copied. Paste it in File Explorer.');
+                      },
+                    ),
+                  ]),
+                ],
               ]),
             ),
             const SizedBox(width: 16),
@@ -708,6 +759,49 @@ class _CheckDialogState extends ConsumerState<_CheckDialog> {
 
   int _turns = 0;
 
+  /// The image is on the shop PC: open it in the agent's window (turn, zoom, Read again),
+  /// then load the new details here.
+  Widget _shopPcPanel() => Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const Icon(Icons.computer, size: 48),
+            const SizedBox(height: 12),
+            const Text('This image is kept on the shop PC.', textAlign: TextAlign.center),
+            const SizedBox(height: 4),
+            const Text('Open it in the agent window to look at it, turn it and Read again there.',
+                textAlign: TextAlign.center, style: TextStyle(fontSize: 12)),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: () async {
+                try {
+                  await ref.read(applicationRepositoryProvider).viewOnAgent(widget.applicationId, widget.slot.upload!.id);
+                } catch (e) {
+                  if (mounted) setState(() => _errors = {'_': '$e'});
+                }
+              },
+              icon: const Icon(Icons.open_in_new),
+              label: const Text('Open on this PC'),
+            ),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: _saving ? null : _loadNewDetails,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Load details after Read again'),
+            ),
+          ]),
+        ),
+      );
+
+  Future<void> _loadNewDetails() async {
+    try {
+      final app = await ref.read(applicationRepositoryProvider).get(widget.applicationId);
+      if (mounted) Navigator.pop(context, _CheckResult(app, readAgain: true));
+    } catch (e) {
+      if (mounted) setState(() => _errors = {'_': '$e'});
+    }
+  }
+
   /// "XXXX XXXX 2071": only the last 4 digits are shown (full display is off).
   static bool _masked(String? shown) => shown == null || shown.contains('X');
 
@@ -841,7 +935,8 @@ class _CheckDialogState extends ConsumerState<_CheckDialog> {
                   flex: 3,
                   child: DocumentImageViewer(bytes: widget.image!, onTurned: (t) => setState(() => _turns = t)),
                 ),
-              if (widget.image != null) const VerticalDivider(width: 1),
+              if (widget.image == null && up.onShopPc) Expanded(flex: 2, child: _shopPcPanel()),
+              if (widget.image != null || up.onShopPc) const VerticalDivider(width: 1),
               Expanded(flex: 2, child: details),
             ]),
           ),

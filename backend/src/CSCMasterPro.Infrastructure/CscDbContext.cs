@@ -67,6 +67,7 @@ public class CscDbContext(DbContextOptions<CscDbContext> options) : DbContext(op
             e.Property(d => d.OriginalFileName).HasMaxLength(260);
             e.Property(d => d.ContentType).HasMaxLength(100);
             e.Property(d => d.StoredFileName).HasMaxLength(100);
+            e.Property(d => d.LocalPath).HasMaxLength(500);
             e.HasIndex(d => d.DeleteAfter);
             e.Property(d => d.AadhaarHash).HasMaxLength(64);
             e.HasIndex(d => d.AadhaarHash);

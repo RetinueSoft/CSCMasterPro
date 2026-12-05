@@ -157,6 +157,10 @@ namespace CSCMasterPro.Infrastructure.Migrations
                     b.Property<string>("DocumentNumberMasked")
                         .HasColumnType("text");
 
+                    b.Property<string>("LocalPath")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
                     b.Property<string>("OriginalFileName")
                         .IsRequired()
                         .HasMaxLength(260)

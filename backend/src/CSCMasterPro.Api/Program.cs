@@ -1,7 +1,9 @@
 using System.Text;
+using CSCMasterPro.Api.Agents;
 using CSCMasterPro.Api.Endpoints;
 using CSCMasterPro.Domain.Entities;
 using CSCMasterPro.Infrastructure;
+using CSCMasterPro.Infrastructure.Agents;
 using CSCMasterPro.Infrastructure.Applications;
 using CSCMasterPro.Infrastructure.Customers;
 using CSCMasterPro.Infrastructure.Documents;
@@ -58,6 +60,13 @@ builder.Services.AddScoped<AadhaarDisplay>();
 builder.Services.AddScoped<ApplicationService>();
 builder.Services.AddScoped<CanStepService>();
 
+// Shop Agent: a tray program on the shop PC that connects out to /hubs/agent. It keeps the
+// application images on the shop PC and reads them there; only paths and details come here.
+builder.Services.AddSignalR(o => o.MaximumReceiveMessageSize = 1024 * 1024);
+builder.Services.AddSingleton<AgentConnections>();
+builder.Services.AddSingleton<IShopAgent, ShopAgentGateway>();
+builder.Services.AddScoped<AgentKeys>();
+
 // Portal robot: a visible Edge window on this PC; its profile (portal session cookies) is under the data folder.
 var robotOptions = builder.Configuration.GetSection("Robot").Get<PortalRobotOptions>() ?? new PortalRobotOptions();
 robotOptions.ProfileDir = Path.Combine(storage.Root, "robot-profile");
@@ -98,6 +107,9 @@ using (var scope = app.Services.CreateScope())
     // Aadhaar lookup codes for rows saved before search by Aadhaar existed.
     await scope.ServiceProvider.GetRequiredService<AadhaarDisplay>().FillLookupCodesAsync(CancellationToken.None);
 
+    // Plain copies in the application folders for uploads made before they were kept.
+    await scope.ServiceProvider.GetRequiredService<ApplicationService>().CopyMissingToFoldersAsync(CancellationToken.None);
+
     // Copy the starting question/document drafts into the tables (once per service).
     await scope.ServiceProvider.GetRequiredService<ServiceContentService>().SeedAsync(CancellationToken.None);
 
@@ -129,6 +141,8 @@ app.MapSettingsEndpoints();
 app.MapServiceEndpoints();
 app.MapApplicationEndpoints();
 app.MapPortalEndpoints();
+app.MapAgentEndpoints();
+app.MapHub<AgentHub>("/hubs/agent");
 
 app.Run();
 

@@ -156,6 +156,18 @@ class ApplicationRepository {
           data: FormData.fromMap({'file': MultipartFile.fromBytes(bytes, filename: fileName)})),
       (data) => Application.fromJson(data));
 
+  /// Upload through the Shop Agent: the file dialog opens on the shop PC and the image
+  /// stays there. Waits while the operator picks the file (up to 5 minutes).
+  Future<Application> uploadViaAgent(String id, UploadSlot slot) => _api.call(
+      (d) => d.post('/api/applications/$id/agent/upload',
+          data: {'documentKey': slot.documentKey, 'side': slot.side},
+          options: Options(receiveTimeout: const Duration(minutes: 6))),
+      (data) => Application.fromJson(data));
+
+  /// Opens an upload kept on the shop PC in the agent's viewer window.
+  Future<void> viewOnAgent(String id, String uploadId) => _api.call(
+      (d) => d.post('/api/applications/$id/files/$uploadId/agent/view'), (_) {});
+
   Future<Application> remove(String id, UploadSlot slot) => _api.call(
       (d) => d.delete('/api/applications/$id/documents/${slot.documentKey}/${slot.side}'),
       (data) => Application.fromJson(data));
@@ -238,4 +250,18 @@ class PortalRepository {
   /// Reopen the robot's page in a visible window on the PC.
   Future<RobotStatus> show(String portalKey) =>
       _api.call((d) => d.post('/api/portals/$portalKey/show'), (data) => RobotStatus.fromJson(data));
+}
+
+/// The Shop Agent: status, its key and its folder (Config > Storage).
+class AgentRepository {
+  AgentRepository(this._api);
+  final ApiClient _api;
+
+  Future<AgentStatus> status() => _api.call((d) => d.get('/api/agent/status'), (data) => AgentStatus.fromJson(data));
+
+  /// A new key for the agent, shown once (admin).
+  Future<String> createKey() => _api.call((d) => d.post('/api/agent/key'), (data) => data['key'] as String);
+
+  Future<AgentStatus> setFolder(String folder) =>
+      _api.call((d) => d.put('/api/agent/folder', data: {'folder': folder}), (data) => AgentStatus.fromJson(data));
 }

@@ -1,0 +1,142 @@
+using CSCMasterPro.Domain.Common;
+using CSCMasterPro.Domain.Dtos;
+using CSCMasterPro.Domain.Entities;
+using CSCMasterPro.Infrastructure;
+using CSCMasterPro.Infrastructure.Agents;
+using CSCMasterPro.Infrastructure.Applications;
+using CSCMasterPro.Infrastructure.Documents;
+using CSCMasterPro.Infrastructure.Services;
+using Microsoft.EntityFrameworkCore;
+
+namespace CSCMasterPro.Tests;
+
+/// Uploads through the Shop Agent: the image stays on the shop PC; only the path and the
+/// details read come to the server.
+public class AgentUploadTests : IDisposable
+{
+    private readonly TestHost _host = new();
+    public void Dispose() => _host.Dispose();
+
+    private sealed class FakeAgent : IShopAgent
+    {
+        public bool Online = true;
+        public AgentReading Next = null!;
+        public AgentPickRequest? LastPick;
+        public AgentViewRequest? LastView;
+        public List<string> Deleted = [];
+        public AgentStatus Status => new(Online, "SHOP-PC", @"D:\CSC Applications", true, "0.1.0", DateTimeOffset.UtcNow);
+        public Task<AgentReading> PickAndReadAsync(AgentPickRequest request, CancellationToken ct) { LastPick = request; return Task.FromResult(Next); }
+        public Task ViewAsync(AgentViewRequest request, CancellationToken ct) { LastView = request; return Task.CompletedTask; }
+        public Task DeleteAsync(string path, CancellationToken ct) { Deleted.Add(path); return Task.CompletedTask; }
+        public Task<AgentInfo> SetFolderAsync(string folder, CancellationToken ct) => Task.FromResult(new AgentInfo("SHOP-PC", folder, true, "0.1.0"));
+    }
+
+    private async Task<(CscDbContext Db, ApplicationService Apps, FakeAgent Agent, ApplicationDto App)> Setup()
+    {
+        var db = _host.NewDb();
+        var content = new ServiceContentService(db);
+        await content.SeedAsync(default);
+        var services = new ServiceAvailabilityService(db, content);
+        await services.SetActiveAsync("REV-103", true, _host.UserId, default);
+        var intake = new DocumentIntakeService(db, _host.Store, new FakeOcr(null), new AadhaarSecureQrDecoder(), _host.Storage);
+        var agent = new FakeAgent();
+        var apps = new ApplicationService(db, services, intake, _host.Store, _host.Storage, agent: agent);
+        var app = (await apps.CreateAsync(new CreateApplicationRequest("REV-103", new Dictionary<string, string> { ["occupation"] = "salaried" }),
+            _host.UserId, default)).Value!;
+        return (db, apps, agent, app);
+    }
+
+    private static ExtractedField F(string key, string value) => new(key, value, FieldSource.Ocr, 0.8f);
+
+    [Fact]
+    public async Task Aadhaar_picked_on_the_shop_pc_keeps_only_the_path_and_the_details()
+    {
+        var (db, apps, agent, a) = await Setup();
+        await using var _ = db;
+        var number = TestHost.MakeAadhaar("23456789012");
+        var path = @"D:\CSC Applications\x\aadhaar-front.jpg";
+        agent.Next = new AgentReading(false, path, "WhatsApp Image.jpeg", "image/jpeg", DocumentType.AadhaarCard,
+            [F("name.en", "Raja Kumar"), F("dob", "1992-08-15"), F("father.name.en", "Murugan")], [], "Raja Kumar", number, "XXXX XXXX " + number[^4..]);
+
+        var r = await apps.UploadFromAgentAsync(a.Id, "aadhaar", DocumentSide.Front, _host.UserId, default);
+
+        Assert.Equal(ResultStatus.Success, r.Status);
+        Assert.Equal("aadhaar-front", agent.LastPick!.FileBaseName);
+        Assert.StartsWith(a.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd") + "_REV-103_", agent.LastPick.Folder);
+        Assert.Equal(DocumentType.AadhaarCard, agent.LastPick.ExpectedCard);
+        var up = r.Value!.Slots.Single(s => s.DocumentKey == "aadhaar" && s.Side == DocumentSide.Front).Upload!;
+        Assert.True(up.OnShopPc);
+        Assert.Equal(["name.en", "dob"], up.Fields.Select(f => f.Key));        // front-side Aadhaar details only
+        Assert.True(r.Value.FullAadhaarKnown);
+        Assert.Equal(number, (await apps.AadhaarForCanSearchAsync(a.Id, null, _host.UserId, default)).Value);
+
+        // No image on the server: the row holds the path and the encrypted number only.
+        var stored = await db.CustomerDocuments.SingleAsync();
+        Assert.Equal(("", path), (stored.StoredFileName, stored.LocalPath));
+        Assert.Null(stored.DeleteAfter);
+        Assert.Empty(Directory.GetFiles(Path.Combine(_host.Root, "documents")));
+        Assert.Equal(ResultStatus.ValidationFailed, (await apps.GetFileAsync(a.Id, up.Id, _host.UserId, default)).Status);
+
+        // View opens the agent's window; Remove deletes the file on the shop PC.
+        Assert.Equal(ResultStatus.Success, (await apps.ViewOnAgentAsync(a.Id, up.Id, default)).Status);
+        Assert.Equal((path, true), (agent.LastView!.Path, agent.LastView.CanRead));
+        await apps.RemoveAsync(a.Id, "aadhaar", DocumentSide.Front, default);
+        Assert.Equal([path], agent.Deleted);
+        Assert.Empty(await db.CustomerDocuments.ToListAsync());
+    }
+
+    [Fact]
+    public async Task Closing_the_dialog_changes_nothing_and_an_offline_agent_is_reported()
+    {
+        var (db, apps, agent, a) = await Setup();
+        await using var _ = db;
+        agent.Next = new AgentReading(true, null, null, null, DocumentType.Unknown, [], [], null, null, null);
+        var r = await apps.UploadFromAgentAsync(a.Id, "photo", DocumentSide.Single, _host.UserId, default);
+        Assert.Equal(ResultStatus.Success, r.Status);
+        Assert.Null(r.Value!.Slots.Single(s => s.DocumentKey == "photo").Upload);
+
+        agent.Online = false;
+        var offline = await apps.UploadFromAgentAsync(a.Id, "photo", DocumentSide.Single, _host.UserId, default);
+        Assert.Equal(ResultStatus.ValidationFailed, offline.Status);
+        Assert.Contains("Shop Agent", offline.Error);
+    }
+
+    [Fact]
+    public async Task Read_again_in_the_agent_keeps_typed_details()
+    {
+        var (db, apps, agent, a) = await Setup();
+        await using var _ = db;
+        const string path = @"D:\x\aadhaar-back.jpg";
+        agent.Next = new AgentReading(false, path, "b.jpg", "image/jpeg", DocumentType.AadhaarCard,
+            [F("address.door", "12")], [], null, null, null);
+        var up = (await apps.UploadFromAgentAsync(a.Id, "aadhaar", DocumentSide.Back, _host.UserId, default)).Value!
+            .Slots.Single(s => s.DocumentKey == "aadhaar" && s.Side == DocumentSide.Back).Upload!;
+        await apps.CorrectFieldsAsync(a.Id, up.Id, new CorrectFieldsRequest([new("address.door", "12A")]), _host.UserId, default);
+
+        var reread = new AgentReading(false, path, "b.jpg", "image/jpeg", DocumentType.AadhaarCard,
+            [F("address.door", "12"), F("address.district", "Salem"), F("name.en", "Front only")], [], "text", null, null);
+        Assert.Equal(ResultStatus.Success, (await apps.ApplyAgentRereadAsync(a.Id, up.Id, reread, default)).Status);
+
+        var after = (await apps.GetAsync(a.Id, default)).Value!.Slots.Single(s => s.DocumentKey == "aadhaar" && s.Side == DocumentSide.Back).Upload!;
+        var f = after.Fields.ToDictionary(x => x.Key, x => x.Value);
+        Assert.Equal("12A", f["address.door"]);            // typed wins
+        Assert.Equal("Salem", f["address.district"]);
+        Assert.False(f.ContainsKey("name.en"));            // back side keeps the address only
+        Assert.Equal("text", after.OcrText);
+    }
+
+    [Fact]
+    public async Task Agent_key_is_checked_by_its_hash()
+    {
+        await using var db = _host.NewDb();
+        var keys = new AgentKeys(db);
+        Assert.False(await keys.IsValidAsync("anything", default));
+        var key = await keys.CreateAsync(_host.UserId, default);
+        Assert.True(await keys.IsValidAsync(key, default));
+        Assert.False(await keys.IsValidAsync(key + "x", default));
+        Assert.DoesNotContain(key, (await db.AppSettings.SingleAsync()).Value);
+        var newer = await keys.CreateAsync(_host.UserId, default);
+        Assert.False(await keys.IsValidAsync(key, default));               // old key stops working
+        Assert.True(await keys.IsValidAsync(newer, default));
+    }
+}

@@ -19,6 +19,7 @@ public partial class DocumentIntakeService(
     CscDbContext db, SecureStore store, IOcrEngine ocr, AadhaarSecureQrDecoder qrDecoder, StorageOptions storage)
 {
     public const long MaxBytes = 15 * 1024 * 1024;
+    private readonly CardReader reader = new(ocr, qrDecoder);
 
     /// Stores a file encrypted without reading it (photos, signatures, PDFs).
     public async Task<OperationResult<ScanResult>> StoreAsync(
@@ -57,14 +58,14 @@ public partial class DocumentIntakeService(
         if (image is null)
             return OperationResult<ScanResult>.Invalid("This file is not an image the scanner can read (use JPG or PNG).");
 
-        var read = Analyse(image, expected, autoTurn: true);
+        var read = reader.Analyse(image, expected, autoTurn: true);
 
         // Turned to read it, or turned by an EXIF tag: keep the upright picture, so it also
         // views upright (the app's viewer ignores EXIF tags).
         var stored = content;
         if (read.Upright is not null || ImageTools.HasExifTurn(content))
         {
-            stored = EncodeJpeg(read.Upright ?? image);
+            stored = CardReader.EncodeJpeg(read.Upright ?? image);
             contentType = "image/jpeg";
         }
 
@@ -108,11 +109,11 @@ public partial class DocumentIntakeService(
         using (image)
         {
             // The operator has turned it; only try other turns if they did not.
-            var read = Analyse(image, expected, autoTurn: turns == 0);
+            var read = reader.Analyse(image, expected, autoTurn: turns == 0);
             // Keep the picture as it was read (operator's turn, automatic turn or EXIF turn).
             if (turns != 0 || read.Upright is not null || ImageTools.HasExifTurn(bytes))
             {
-                var newName = await store.SaveFileAsync(EncodeJpeg(read.Upright ?? image), ct);
+                var newName = await store.SaveFileAsync(CardReader.EncodeJpeg(read.Upright ?? image), ct);
                 store.DeleteFile(doc.StoredFileName);
                 doc.StoredFileName = newName;
                 doc.ContentType = "image/jpeg";
@@ -134,175 +135,14 @@ public partial class DocumentIntakeService(
         }
     }
 
-    private record Reading(
-        DocumentType Type, List<ExtractedField> Fields, string? AadhaarNumber, bool QrFound, bool? SignatureValid,
-        string? Masked, List<string> Warnings, string? OcrText, SKBitmap? Upright);
-
-    /// QR first (exact), then OCR at the best turn with two layouts; the slot's card type
-    /// is used when the text alone cannot tell.
-    private Reading Analyse(SKBitmap image, DocumentType? expected, bool autoTurn)
-    {
-        var warnings = new List<string>();
-        var fields = new List<ExtractedField>();
-        var type = DocumentType.Unknown;
-        string? aadhaarNumber = null, last4FromQr = null;
-        var qrFound = false;
-        bool? signatureValid = null;
-
-        var qrText = QrReader.Read(image);
-        if (qrText is not null && ReadAadhaarQr(qrText) is { Status: ResultStatus.Success } qr)
-        {
-            qrFound = true;
-            type = DocumentType.AadhaarCard;
-            fields.AddRange(qr.Value!.Fields);
-            aadhaarNumber = qr.Value.AadhaarNumber;
-            signatureValid = qr.Value.SignatureValid;
-            last4FromQr = fields.FirstOrDefault(f => f.Key == CanonicalKeys.AadhaarLast4)?.Value;
-            if (signatureValid == false) warnings.Add("The Aadhaar QR signature did not verify. Check the card carefully.");
-        }
-
-        var text = ReadBestText(image, autoTurn, out var turns, out var upright);
-        string? ocrText = null;
-        if (text is null)
-        {
-            warnings.Add(ocr.SetupProblem ?? "OCR is not available.");
-        }
-        else
-        {
-            ocrText = text.Text;
-            if (turns != 0) warnings.Add($"The picture was sideways or upside down; it was turned {turns * 90}° to read it and is kept upright.");
-
-            var parsed = ParseBoth(text, expected);
-            if (qrFound)
-            {
-                // QR wins; the text adds what the QR does not have (Tamil address, full number).
-                foreach (var f in parsed.Fields)
-                    if (fields.All(x => x.Key != f.Key)) fields.Add(f);
-                if (aadhaarNumber is null && parsed.AadhaarNumber is { } printed && printed[^4..] == last4FromQr)
-                    aadhaarNumber = printed;
-            }
-            else
-            {
-                type = parsed.Type;
-                fields.AddRange(parsed.Fields);
-                aadhaarNumber = parsed.AadhaarNumber;
-                if (type == DocumentType.Unknown)
-                    warnings.Add("Could not tell which card this is. Type the details by hand or scan a clearer photo.");
-                else if (type == DocumentType.AadhaarCard && !fields.Any(f => f.Key is CanonicalKeys.AddressStreet or CanonicalKeys.AddressDistrict) && fields.All(f => f.Key != CanonicalKeys.Dob))
-                    warnings.Add("The Aadhaar QR code could not be read (photo too small or blurred; WhatsApp-forwarded photos are compressed). " +
-                                 "For the full address, upload a sharp close-up of the QR code or the original photo, or type the address in Check & correct.");
-                else if (text.Confidence < 0.6f)
-                    warnings.Add("The photo is not very clear; check every value.");
-            }
-        }
-
-        var masked = aadhaarNumber is not null ? Mask(aadhaarNumber) : last4FromQr is not null ? Mask(last4FromQr) : null;
-        // Aadhaar and ration card: only the details the shop uses (CardFields).
-        fields = [.. CardFields.Keep(type, fields)];
-        return new Reading(type, fields, aadhaarNumber, qrFound, signatureValid, masked, warnings, ocrText, upright);
-    }
-
-    /// Both layouts' texts parsed; fields from the clearer one first, the other fills gaps.
-    private static ParsedDocument ParseBoth(BestText text, DocumentType? expected)
-    {
-        ParsedDocument ParseOne(string t, float conf)
-        {
-            var p = DocumentParsers.Parse(t, conf);
-            if (p.Type == DocumentType.Unknown && expected is { } want && DocumentParsers.All.FirstOrDefault(x => x.Type == want) is { } parser)
-                p = parser.Parse(t, conf);
-            return p;
-        }
-        var first = ParseOne(text.Text, text.Confidence);
-        if (text.Other is null) return first;
-        var second = ParseOne(text.Other, text.OtherConfidence);
-        var type = first.Type != DocumentType.Unknown ? first.Type : second.Type;
-        var fields = new List<ExtractedField>(first.Type == type ? first.Fields : []);
-        foreach (var f in second.Type == type ? second.Fields : [])
-            if (fields.All(x => x.Key != f.Key)) fields.Add(f);
-        if (type == DocumentType.RationCard && second.Type == type) MergeMembers(fields, first.Fields, second.Fields);
-        return new ParsedDocument(type, fields, first.AadhaarNumber ?? second.AadhaarNumber);
-    }
-
-    /// Ration card back: each layout read may miss a member (the names sit beside a menu
-    /// and the QR code), so the names from both reads are put together, in card order.
-    private static void MergeMembers(List<ExtractedField> fields, IReadOnlyList<ExtractedField> a, IReadOnlyList<ExtractedField> b)
-    {
-        static List<ExtractedField> Members(IEnumerable<ExtractedField> f) =>
-            [.. f.Where(x => CanonicalKeys.RationMembers.Contains(x.Key))];
-        var (more, fewer) = Members(a).Count >= Members(b).Count ? (Members(a), Members(b)) : (Members(b), Members(a));
-        var names = more.ToList();
-        foreach (var f in fewer)
-            if (!names.Any(n => SameName(n.Value, f.Value))) names.Add(f);
-        fields.RemoveAll(x => CanonicalKeys.RationMembers.Contains(x.Key));
-        for (var i = 0; i < names.Count && i < CanonicalKeys.RationMembers.Length; i++)
-            fields.Add(names[i] with { Key = CanonicalKeys.RationMembers[i] });
-    }
-
-    /// The same name read twice with small OCR differences ("முருகன் செல்வம்" / "முருகன செல்வம்").
-    private static bool SameName(string x, string y)
-    {
-        var a = new string(x.Where(char.IsLetter).ToArray());
-        var b = new string(y.Where(char.IsLetter).ToArray());
-        return a == b || a.Contains(b) || b.Contains(a);
-    }
-
-    private record BestText(string Text, float Confidence, string? Other, float OtherConfidence);
-
-    /// OCR at the turn that reads best (0°, 90°, 270°, 180°; stops early when upright reads
-    /// well), then again in single-column layout with contrast clean-up. Null when OCR is not set up.
-    private BestText? ReadBestText(SKBitmap image, bool autoTurn, out int turns, out SKBitmap? upright)
-    {
-        turns = 0;
-        upright = null;
-        OcrResult? best = null;
-        var bestScore = -1.0;
-        // ID cards are wider than tall: a portrait photo of one is sideways (or a portrait
-        // letter, read as is); a landscape photo may be upside down.
-        int[] candidates = !autoTurn ? [0] : image.Height > image.Width * 1.1 ? [0, 1, 3] : [0, 2];
-        OcrResult? other = null;
-        foreach (var t in candidates)
-        {
-            using var turned = t == 0 ? null : ImageTools.Rotate(image.Copy(), t * 90);
-            var target = turned ?? image;
-            // Each turn in both layouts: the usual one, and one column with contrast clean-up
-            // (better when a QR code or photo beside the text confuses the layout).
-            var auto = ocr.Read(ImageTools.PrepareForOcr(target));
-            if (auto is null) return null;
-            var single = ocr.Read(ImageTools.PrepareForOcr(target, threshold: true), singleColumn: true);
-            var (top, second) = single is not null && Score(single) > Score(auto) ? (single, auto) : (auto, single);
-            if (Score(top) > bestScore)
-            {
-                bestScore = Score(top);
-                best = top;
-                other = second;
-                turns = t;
-            }
-            if (t == 0 && top.Confidence >= 0.75f && Words(top.Text) >= 30) break;   // upright and clear
-        }
-        if (turns != 0) upright = ImageTools.Rotate(image.Copy(), turns * 90);
-        return new BestText(best!.Text, best.Confidence, other?.Text, other?.Confidence ?? 0);
-    }
-
-    private static int Words(string text) =>
-        text.Split((char[])[' ', '\n', ',', ':', '.'], StringSplitOptions.RemoveEmptyEntries).Count(w => w.Count(char.IsLetter) >= 3);
-
-    private static double Score(OcrResult r) => r.Confidence * Math.Min(Words(r.Text), 120);
-
-    private static byte[] EncodeJpeg(SKBitmap bitmap)
-    {
-        using var img = SKImage.FromBitmap(bitmap);
-        using var data = img.Encode(SKEncodedImageFormat.Jpeg, 92);
-        return data.ToArray();
-    }
-
-    private static ScanResult ToScanResult(Guid id, Reading r) => new(
+    private static ScanResult ToScanResult(Guid id, CardReader.Reading r) => new(
         id, r.Type, r.QrFound, r.SignatureValid, r.Masked, r.AadhaarNumber is not null, r.Fields, r.Warnings,
         r.OcrText is null ? null : MaskAadhaarNumbers(r.OcrText));
 
     /// QR text typed in by a handheld QR scanner (no image to store).
     public OperationResult<ScanResult> ScanQrText(string qrText)
     {
-        var qr = ReadAadhaarQr(qrText.Trim());
+        var qr = reader.ReadAadhaarQr(qrText.Trim());
         if (qr.Status != ResultStatus.Success)
             return OperationResult<ScanResult>.Invalid(qr.Error ?? "Not an Aadhaar QR.");
         var warnings = new List<string>();
@@ -315,17 +155,6 @@ public partial class DocumentIntakeService(
             qr.Value.Fields, warnings, null));
     }
 
-    private record QrRead(List<ExtractedField> Fields, string? AadhaarNumber, bool? SignatureValid);
-
-    private OperationResult<QrRead> ReadAadhaarQr(string text)
-    {
-        if (AadhaarQrMapper.FromOldXmlQr(text) is { } old)
-            return OperationResult<QrRead>.Success(new QrRead(old.Fields, old.AadhaarNumber, null));
-        var secure = qrDecoder.Decode(text);
-        return secure.Status == ResultStatus.Success
-            ? OperationResult<QrRead>.Success(new QrRead(AadhaarQrMapper.FromSecureQr(secure.Value!), null, secure.Value!.SignatureValid))
-            : OperationResult<QrRead>.Invalid(secure.Error!);
-    }
 
     public static string Mask(string numberOrLast4) => $"XXXX XXXX {numberOrLast4[^4..]}";
 

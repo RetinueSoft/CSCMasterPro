@@ -2,6 +2,7 @@ using System.Text.Json;
 using CSCMasterPro.Domain.Common;
 using CSCMasterPro.Domain.Dtos;
 using CSCMasterPro.Domain.Entities;
+using CSCMasterPro.Infrastructure.Agents;
 using CSCMasterPro.Infrastructure.Documents;
 using CSCMasterPro.Infrastructure.Security;
 using CSCMasterPro.Infrastructure.Services;
@@ -15,9 +16,10 @@ namespace CSCMasterPro.Infrastructure.Applications;
 /// (Aadhaar QR / OCR) and stored encrypted; the next step fills the portal from it.
 public class ApplicationService(
     CscDbContext db, ServiceAvailabilityService services, DocumentIntakeService intake, SecureStore store, StorageOptions storage,
-    AadhaarDisplay? display = null)
+    AadhaarDisplay? display = null, IShopAgent? agent = null)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private readonly ApplicationFolder folder = new(storage);
 
     public async Task<OperationResult<ApplicationDto>> CreateAsync(CreateApplicationRequest r, Guid userId, CancellationToken ct)
     {
@@ -68,7 +70,8 @@ public class ApplicationService(
             job.CreatedAt, job.UpdatedAt,
             await ShowAadhaarAsync(aadhaarDocs.FirstOrDefault(d => d.DocumentNumberEncrypted is not null)?.DocumentNumberEncrypted,
                 aadhaarDocs.Select(d => d.DocumentNumberMasked).FirstOrDefault(m => m is not null), ct),
-            aadhaarDocs.Any(d => d.DocumentNumberEncrypted is not null), job.CanNumber));
+            aadhaarDocs.Any(d => d.DocumentNumberEncrypted is not null), job.CanNumber,
+            job.Documents.Count > 0 || Directory.Exists(folder.PathFor(job)) ? folder.PathFor(job) : null));
     }
 
     /// Uploads (or replaces) the file in one slot. Photos, signatures and PDFs are stored
@@ -109,9 +112,128 @@ public class ApplicationService(
         });
         job.UpdatedAt = now;
         await db.SaveChangesAsync(ct);
+        await CopyToFolderAsync(job, documentKey, side, stored, ct);
         await UpdateStatusAsync(job, ct);
         return await GetAsync(id, ct);
     }
+
+    /// Plain copy of the stored file (as stored: turned upright) in the application's folder.
+    private async Task CopyToFolderAsync(Job job, string documentKey, DocumentSide side, CustomerDocument stored, CancellationToken ct)
+    {
+        var content = await store.ReadFileAsync(stored.StoredFileName, ct);
+        if (content is not null) await folder.SaveAsync(job, documentKey, side, content, stored.ContentType, ct);
+    }
+
+    /// Writes the folder copies missing for uploads made before copies were kept (at startup).
+    public async Task<int> CopyMissingToFoldersAsync(CancellationToken ct)
+    {
+        var copied = 0;
+        foreach (var job in await db.Jobs.Include(j => j.Documents).Where(j => j.Documents.Count > 0).ToListAsync(ct))
+            foreach (var doc in job.Documents.Where(d => !folder.Has(job, d.DocumentKey, d.Side)))
+            {
+                var stored = await db.CustomerDocuments.FirstOrDefaultAsync(c => c.Id == doc.CustomerDocumentId, ct);
+                if (stored is null) continue;
+                await CopyToFolderAsync(job, doc.DocumentKey, doc.Side, stored, ct);
+                copied++;
+            }
+        return copied;
+    }
+
+    /// Upload through the Shop Agent: the agent opens the Windows "Open" dialog on the shop
+    /// PC, keeps the picked file in its folder and reads it there. Only the path and the
+    /// details read come here; the image never leaves the shop PC.
+    public async Task<OperationResult<ApplicationDto>> UploadFromAgentAsync(
+        Guid id, string documentKey, DocumentSide side, Guid userId, CancellationToken ct)
+    {
+        if (agent is null || !agent.Status.Online) return OperationResult<ApplicationDto>.Invalid(AgentOffline);
+        var job = await db.Jobs.Include(j => j.Documents).FirstOrDefaultAsync(j => j.Id == id, ct);
+        if (job is null) return OperationResult<ApplicationDto>.NotFound("Application not found.");
+        var slot = (await SlotsAsync(job, ct)).FirstOrDefault(s => s.DocumentKey == documentKey && s.Side == side);
+        if (slot is null) return OperationResult<ApplicationDto>.Invalid("This document is not needed for this application.");
+
+        var title = side == DocumentSide.Single ? slot.Name : $"{slot.Name} - {side}";
+        var read = await agent.PickAndReadAsync(new AgentPickRequest(
+            ApplicationFolder.FolderName(job), ApplicationFolder.BaseName(documentKey, side), ExpectedCard(documentKey),
+            !IsPictureOnly(documentKey), title), ct);
+        if (read.Cancelled) return await GetAsync(id, ct);   // the operator closed the dialog
+        if (read.Error is { } error || read.Path is null) return OperationResult<ApplicationDto>.Invalid(read.Error ?? "The agent did not save the file.");
+
+        var existing = job.Documents.FirstOrDefault(d => d.DocumentKey == documentKey && d.Side == side);
+        if (existing is not null) await RemoveFileAsync(existing, ct);   // the agent already replaced the file itself
+
+        var now = DateTimeOffset.UtcNow;
+        var aadhaar = read.AadhaarNumber;
+        var stored = new CustomerDocument
+        {
+            Id = Guid.NewGuid(), Type = read.Type, OriginalFileName = read.FileName ?? Path.GetFileName(read.Path),
+            ContentType = read.ContentType ?? "application/octet-stream", StoredFileName = "", LocalPath = read.Path,
+            DocumentNumberMasked = read.Masked,
+            DocumentNumberEncrypted = aadhaar is not null ? store.ProtectAadhaar(aadhaar) : null,
+            AadhaarHash = aadhaar is not null ? store.AadhaarLookupCode(aadhaar) : null,
+            UploadedAt = now, UploadedBy = userId,
+            DeleteAfter = null,   // no image here; the row keeps the encrypted number and the path
+        };
+        db.CustomerDocuments.Add(stored);
+        db.JobDocuments.Add(new JobDocument
+        {
+            Id = Guid.NewGuid(), JobId = job.Id, DocumentKey = documentKey, Side = side, CustomerDocumentId = stored.Id,
+            FieldsJson = JsonSerializer.Serialize(SlotFields(documentKey, side, read.Fields), Json),
+            WarningsJson = JsonSerializer.Serialize(read.Warnings, Json),
+            OcrText = read.OcrText,
+            UploadedAt = now, UploadedBy = userId,
+        });
+        job.UpdatedAt = now;
+        await db.SaveChangesAsync(ct);
+        await UpdateStatusAsync(job, ct);
+        return await GetAsync(id, ct);
+    }
+
+    /// Opens an upload kept on the shop PC in the agent's viewer window (rotate, zoom, Read again).
+    public async Task<OperationResult> ViewOnAgentAsync(Guid id, Guid jobDocumentId, CancellationToken ct)
+    {
+        var doc = await db.JobDocuments.FirstOrDefaultAsync(d => d.Id == jobDocumentId && d.JobId == id, ct);
+        var stored = doc is null ? null : await db.CustomerDocuments.FirstOrDefaultAsync(c => c.Id == doc.CustomerDocumentId, ct);
+        if (doc is null || stored is null) return OperationResult.NotFound("Upload not found.");
+        if (stored.LocalPath is null) return OperationResult.Invalid("This file is kept on the server; use View.");
+        if (agent is null || !agent.Status.Online) return OperationResult.Invalid(AgentOffline);
+        var read = !IsPictureOnly(doc.DocumentKey) && !DocumentIntakeService.IsPdf(stored.LocalPath, stored.ContentType);
+        await agent.ViewAsync(new AgentViewRequest(id, jobDocumentId, stored.LocalPath, stored.OriginalFileName, ExpectedCard(doc.DocumentKey), read), ct);
+        return OperationResult.Success();
+    }
+
+    /// The agent read an upload again (after the operator turned it in the viewer). Details
+    /// the operator typed are kept, as with Read again on the server.
+    public async Task<OperationResult> ApplyAgentRereadAsync(Guid id, Guid jobDocumentId, AgentReading read, CancellationToken ct)
+    {
+        var doc = await db.JobDocuments.FirstOrDefaultAsync(d => d.Id == jobDocumentId && d.JobId == id, ct);
+        var stored = doc is null ? null : await db.CustomerDocuments.FirstOrDefaultAsync(c => c.Id == doc.CustomerDocumentId, ct);
+        if (doc is null || stored is null) return OperationResult.NotFound("Upload not found.");
+        if (read.Error is { } error) return OperationResult.Invalid(error);
+
+        var typed = (JsonSerializer.Deserialize<List<ExtractedField>>(doc.FieldsJson, Json) ?? [])
+            .Where(f => f.Source == FieldSource.Operator).ToList();
+        var fields = new List<ExtractedField>(typed);
+        foreach (var f in SlotFields(doc.DocumentKey, doc.Side, read.Fields))
+            if (fields.All(x => x.Key != f.Key)) fields.Add(f);
+        doc.FieldsJson = JsonSerializer.Serialize(fields, Json);
+        doc.WarningsJson = JsonSerializer.Serialize(read.Warnings, Json);
+        doc.OcrText = read.OcrText;
+        stored.Type = read.Type;
+        if (read.Path is not null) stored.LocalPath = read.Path;
+        if (read.AadhaarNumber is { } aadhaar)
+        {
+            stored.DocumentNumberEncrypted = store.ProtectAadhaar(aadhaar);
+            stored.AadhaarHash = store.AadhaarLookupCode(aadhaar);
+            stored.DocumentNumberMasked = read.Masked;
+        }
+        var job = await db.Jobs.FirstAsync(j => j.Id == id, ct);
+        job.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+        return OperationResult.Success();
+    }
+
+    private const string AgentOffline =
+        "The Shop Agent is not connected. Start CSCMasterPro Agent on this PC (tray icon) and try again.";
 
     public async Task<OperationResult<ApplicationDto>> RemoveAsync(Guid id, string documentKey, DocumentSide side, CancellationToken ct)
     {
@@ -119,7 +241,12 @@ public class ApplicationService(
         if (job is null) return OperationResult<ApplicationDto>.NotFound("Application not found.");
         var doc = job.Documents.FirstOrDefault(d => d.DocumentKey == documentKey && d.Side == side);
         if (doc is null) return OperationResult<ApplicationDto>.NotFound("Nothing uploaded in this slot.");
+        var localPath = (await db.CustomerDocuments.FirstOrDefaultAsync(c => c.Id == doc.CustomerDocumentId, ct))?.LocalPath;
         await RemoveFileAsync(doc, ct);
+        folder.Delete(job, documentKey, side);
+        // Kept on the shop PC: the agent deletes it (when not connected, the file stays there).
+        if (localPath is not null && agent is { Status.Online: true })
+            try { await agent.DeleteAsync(localPath, ct); } catch (Exception) when (!ct.IsCancellationRequested) { }
         job.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
         await UpdateStatusAsync(job, ct);
@@ -182,6 +309,8 @@ public class ApplicationService(
     {
         var doc = await db.JobDocuments.FirstOrDefaultAsync(d => d.Id == jobDocumentId && d.JobId == id, ct);
         if (doc is null) return OperationResult<ApplicationDto>.NotFound("Upload not found.");
+        if (await db.CustomerDocuments.AnyAsync(c => c.Id == doc.CustomerDocumentId && c.LocalPath != null && c.StoredFileName == "", ct))
+            return OperationResult<ApplicationDto>.Invalid("This image is on the shop PC: open it there, turn it and press Read again in the agent window.");
         var scan = await intake.RereadAsync(doc.CustomerDocumentId, quarterTurns, ExpectedCard(doc.DocumentKey), ct);
         if (scan.Status != ResultStatus.Success) return Fail<ApplicationDto>(scan);
 
@@ -196,6 +325,9 @@ public class ApplicationService(
         var job = await db.Jobs.FirstAsync(j => j.Id == id, ct);
         job.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
+        // The picture may have been turned: the copy follows the stored file.
+        if (await db.CustomerDocuments.FirstOrDefaultAsync(c => c.Id == doc.CustomerDocumentId, ct) is { } turned)
+            await CopyToFolderAsync(job, doc.DocumentKey, doc.Side, turned, ct);
         return await GetAsync(id, ct);
     }
 
@@ -226,13 +358,23 @@ public class ApplicationService(
         Guid id, Guid jobDocumentId, Guid userId, CancellationToken ct)
     {
         var doc = await db.JobDocuments.FirstOrDefaultAsync(d => d.Id == jobDocumentId && d.JobId == id, ct);
-        var stored = doc is null ? null : await db.CustomerDocuments.FirstOrDefaultAsync(c => c.Id == doc.CustomerDocumentId, ct);
-        if (stored is null) return OperationResult<(byte[], string)>.NotFound("Document not found.");
-        var content = await store.ReadFileAsync(stored.StoredFileName, ct);
-        if (content is null) return OperationResult<(byte[], string)>.NotFound("The file is missing on this PC.");
-        db.Audit(userId, AuditActions.ApplicationDocumentViewed, documentId: stored.Id, note: $"application {id}");
+        if (doc is null) return OperationResult<(byte[], string)>.NotFound("Document not found.");
+        var stored = await db.CustomerDocuments.FirstOrDefaultAsync(c => c.Id == doc.CustomerDocumentId, ct);
+        if (stored is { LocalPath: not null, StoredFileName.Length: 0 })
+            return OperationResult<(byte[], string)>.Invalid("This image is kept on the shop PC. Use 'Open on this PC'.");
+        var content = stored is null ? null : await store.ReadFileAsync(stored.StoredFileName, ct);
+        var contentType = stored?.ContentType ?? "";
+        if (content is null)
+        {
+            // Encrypted copy expired or missing: resume from the application's folder.
+            var job = await db.Jobs.FirstAsync(j => j.Id == id, ct);
+            if (await folder.ReadAsync(job, doc.DocumentKey, doc.Side, ct) is not { } copy)
+                return OperationResult<(byte[], string)>.NotFound("The file is missing on this PC.");
+            (content, contentType) = copy;
+        }
+        db.Audit(userId, AuditActions.ApplicationDocumentViewed, documentId: stored?.Id, note: $"application {id}");
         await db.SaveChangesAsync(ct);
-        return OperationResult<(byte[], string)>.Success((content, stored.ContentType));
+        return OperationResult<(byte[], string)>.Success((content, contentType));
     }
 
     /// The applicant's full Aadhaar for the portal's CAN search: typed by the operator, or
@@ -304,7 +446,7 @@ public class ApplicationService(
                         await ShowAadhaarAsync(file.DocumentNumberEncrypted, file.DocumentNumberMasked, ct),
                         JsonSerializer.Deserialize<List<ExtractedField>>(up.FieldsJson, Json) ?? [],
                         JsonSerializer.Deserialize<List<string>>(up.WarningsJson, Json) ?? [], up.UploadedAt, up.OcrText,
-                        file.DocumentNumberEncrypted is not null),
+                        file.DocumentNumberEncrypted is not null, file.LocalPath is not null && file.StoredFileName.Length == 0),
                     d.Stage));
             }
         }
@@ -330,7 +472,7 @@ public class ApplicationService(
         var stored = await db.CustomerDocuments.FirstOrDefaultAsync(c => c.Id == doc.CustomerDocumentId, ct);
         if (stored is not null)
         {
-            store.DeleteFile(stored.StoredFileName);
+            if (stored.StoredFileName.Length > 0) store.DeleteFile(stored.StoredFileName);
             db.CustomerDocuments.Remove(stored);
         }
         db.JobDocuments.Remove(doc);

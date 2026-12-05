@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -15,7 +16,7 @@ class SettingsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return DefaultTabController(
-      length: 3,
+      length: 4,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('Config'),
@@ -23,9 +24,10 @@ class SettingsScreen extends ConsumerWidget {
             Tab(icon: Icon(Icons.apps_outlined), text: 'Services'),
             Tab(icon: Icon(Icons.vpn_key_outlined), text: 'Portal logins'),
             Tab(icon: Icon(Icons.account_balance_outlined), text: 'Payment accounts'),
+            Tab(icon: Icon(Icons.folder_outlined), text: 'Storage'),
           ]),
         ),
-        body: const TabBarView(children: [_ServicesTab(), _PortalAccountsTab(), _PaymentAccountsTab()]),
+        body: const TabBarView(children: [_ServicesTab(), _PortalAccountsTab(), _PaymentAccountsTab(), _StorageTab()]),
       ),
     );
   }
@@ -568,5 +570,145 @@ Future<void> _confirmDelete(BuildContext context, String question, Future<void> 
     await delete();
   } catch (e) {
     if (context.mounted) showMessage(context, '$e', error: true);
+  }
+}
+
+// ---------------- Storage (Shop Agent) ----------------
+
+/// The Shop Agent on the shop PC: whether it is connected, the folder it keeps application
+/// images in, and the key it connects with. Images stay on the shop PC; only paths come here.
+class _StorageTab extends ConsumerStatefulWidget {
+  const _StorageTab();
+
+  @override
+  ConsumerState<_StorageTab> createState() => _StorageTabState();
+}
+
+class _StorageTabState extends ConsumerState<_StorageTab> {
+  final _folder = TextEditingController();
+  bool _busy = false;
+  String? _error;
+  String? _newKey;
+
+  @override
+  void dispose() {
+    _folder.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveFolder() async {
+    setState(() => (_busy = true, _error = null));
+    try {
+      await ref.read(agentRepositoryProvider).setFolder(_folder.text.trim());
+      ref.invalidate(agentStatusProvider);
+      if (mounted) showMessage(context, 'Folder saved on the shop PC.');
+    } on ApiException catch (e) {
+      setState(() => _error = e.message);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _createKey() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Create a new agent key?'),
+        content: const Text('The agent on the shop PC must then be given the new key '
+            '(tray icon > Settings). An agent using the old key stops at its next connect.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Create key')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      final key = await ref.read(agentRepositoryProvider).createKey();
+      setState(() => _newKey = key);
+    } on ApiException catch (e) {
+      if (mounted) showMessage(context, e.message, error: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final status = ref.watch(agentStatusProvider);
+    return ListView(padding: const EdgeInsets.all(16), children: [
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: status.when(
+            loading: () => const LinearProgressIndicator(),
+            error: (e, _) => Text('$e', style: TextStyle(color: theme.colorScheme.error)),
+            data: (a) {
+              if (_folder.text.isEmpty && a.folder != null) _folder.text = a.folder!;
+              return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Icon(a.online ? Icons.check_circle : Icons.cancel, color: a.online ? Colors.green : Colors.red),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(a.online ? 'Shop Agent connected - ${a.machineName ?? ''} (version ${a.version ?? '?'})' : 'Shop Agent not connected',
+                        style: theme.textTheme.titleMedium),
+                  ),
+                  IconButton(tooltip: 'Check again', icon: const Icon(Icons.refresh), onPressed: () => ref.invalidate(agentStatusProvider)),
+                ]),
+                const SizedBox(height: 8),
+                Text(a.online
+                    ? 'Uploads open the file dialog on that PC; images are kept there and read there. Only the path comes to the server.'
+                    : 'Start "CSCMasterPro Agent" on the shop PC (it runs in the tray). Until it connects, uploads go to the server as before.'),
+                const Divider(height: 32),
+                Text('Images folder on the shop PC', style: theme.textTheme.titleSmall),
+                const SizedBox(height: 8),
+                Row(children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _folder,
+                      enabled: a.online && !_busy,
+                      decoration: InputDecoration(
+                        hintText: r'D:\CSC Applications',
+                        helperText: 'One folder per application is made inside it.',
+                        errorText: _error ?? (a.online && !a.folderWritable ? 'The agent cannot write to this folder.' : null),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  FilledButton(onPressed: a.online && !_busy ? _saveFolder : null, child: Text(_busy ? 'Saving…' : 'Save')),
+                ]),
+              ]);
+            },
+          ),
+        ),
+      ),
+      const SizedBox(height: 12),
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Agent key', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 4),
+            const Text('The agent connects to the server with this key. Type it into the agent once '
+                '(first start, or tray icon > Settings). It is shown only when created.'),
+            const SizedBox(height: 12),
+            if (_newKey != null) ...[
+              Row(children: [
+                Expanded(child: SelectableText(_newKey!, style: const TextStyle(fontFamily: 'monospace', fontSize: 16))),
+                IconButton(
+                  tooltip: 'Copy key',
+                  icon: const Icon(Icons.copy),
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: _newKey!));
+                    showMessage(context, 'Key copied.');
+                  },
+                ),
+              ]),
+              const SizedBox(height: 8),
+            ],
+            OutlinedButton.icon(onPressed: _createKey, icon: const Icon(Icons.vpn_key_outlined), label: const Text('Create agent key')),
+          ]),
+        ),
+      ),
+    ]);
   }
 }

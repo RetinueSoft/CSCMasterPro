@@ -56,7 +56,9 @@ public class CustomerDocument
     public DocumentType Type { get; set; }
     public string OriginalFileName { get; set; } = "";
     public string ContentType { get; set; } = "";
-    public string StoredFileName { get; set; } = "";
+    public string StoredFileName { get; set; } = "";           // empty when the file is only on the shop PC
+    /// Where the Shop Agent keeps the file on the shop PC (the image never came to the server).
+    public string? LocalPath { get; set; }
     public string? DocumentNumberMasked { get; set; }
     public byte[]? DocumentNumberEncrypted { get; set; }  // full Aadhaar no. read from this document, if any
     public string? AadhaarHash { get; set; }              // keyed one-way code, for search

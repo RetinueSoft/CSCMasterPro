@@ -103,6 +103,37 @@ public class ApplicationTests : IDisposable
     }
 
     [Fact]
+    public async Task Uploads_are_copied_to_the_application_folder_and_resume_from_it()
+    {
+        var (db, apps) = await Setup();
+        await using var _ = db;
+        var a = (await apps.CreateAsync(new CreateApplicationRequest("REV-103", Salaried), _host.UserId, default)).Value!;
+        var up = (await apps.UploadAsync(a.Id, "photo", DocumentSide.Single, Png(), "p.png", "image/png", _host.UserId, default))
+            .Value!.Slots.Single(s => s.DocumentKey == "photo").Upload!;
+        var aadhaar = (await apps.UploadAsync(a.Id, "aadhaar", DocumentSide.Front, Png(), "a.png", "image/png", _host.UserId, default)).Value!;
+
+        // One folder per application, a plain file per slot (opens in Explorer).
+        var folder = aadhaar.FolderPath!;
+        Assert.StartsWith(Path.Combine(_host.Root, "applications"), folder);
+        Assert.Contains("REV-103", Path.GetFileName(folder));
+        Assert.True(File.Exists(Path.Combine(folder, "photo.png")));
+        Assert.True(File.Exists(Path.Combine(folder, "aadhaar-front.png")));
+        Assert.Equal(Png(), await File.ReadAllBytesAsync(Path.Combine(folder, "photo.png")));
+
+        // The encrypted copy is gone (retention): the image still opens from the folder.
+        foreach (var f in Directory.GetFiles(Path.Combine(_host.Root, "documents"))) File.Delete(f);
+        var file = await apps.GetFileAsync(a.Id, up.Id, _host.UserId, default);
+        Assert.Equal(ResultStatus.Success, file.Status);
+        Assert.Equal("image/png", file.Value.ContentType);
+        Assert.Equal(Png(), file.Value.Content);
+
+        // Removing an upload removes its copy.
+        await apps.RemoveAsync(a.Id, "photo", DocumentSide.Single, default);
+        Assert.False(File.Exists(Path.Combine(folder, "photo.png")));
+        Assert.True(File.Exists(Path.Combine(folder, "aadhaar-front.png")));
+    }
+
+    [Fact]
     public async Task Upload_into_a_slot_the_application_does_not_have_is_refused()
     {
         var (db, apps) = await Setup();

@@ -82,6 +82,11 @@ Possible later: PaddleOCR (ONNX) if Tesseract is not good enough on Tamil text.
   use.
 - Original ID images are encrypted at rest and can be deleted per customer
   (retention setting, default 90 days after the last job).
+- Application uploads also get a plain copy (shop's choice, 2026-12-05) in one folder per
+  application, `{Storage:ApplicationsFolder}` (default `data/applications`), e.g.
+  `2026-12-05_REV-101_3f2a9c1d/aadhaar-front.jpg`. It opens in File Explorer and lets an
+  application be resumed after the encrypted copy expires. These copies are not encrypted
+  and not deleted by retention: keep the folder on this PC, out of cloud-synced folders.
 
 ## 4. Customer profile (Customers module)
 

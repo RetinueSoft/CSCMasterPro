@@ -350,7 +350,7 @@ class DocumentOwner {
 
 class UploadedDocument {
   UploadedDocument(this.id, this.fileName, this.contentType, this.detectedType, this.aadhaarMasked, this.fields,
-      this.warnings, this.uploadedAt, [this.ocrText, this.fullAadhaarKnown = false]);
+      this.warnings, this.uploadedAt, [this.ocrText, this.fullAadhaarKnown = false, this.onShopPc = false]);
   factory UploadedDocument.fromJson(Map<String, dynamic> j) => UploadedDocument(
         j['id'],
         j['fileName'],
@@ -362,7 +362,11 @@ class UploadedDocument {
         DateTime.parse(j['uploadedAt']).toLocal(),
         j['ocrText'],
         j['fullAadhaarKnown'] ?? false,
+        j['onShopPc'] ?? false,
       );
+
+  /// The image is kept by the Shop Agent on the shop PC; it opens in the agent's window.
+  final bool onShopPc;
 
   /// The full Aadhaar number is stored (encrypted) for this upload.
   final bool fullAadhaarKnown;
@@ -399,10 +403,10 @@ class UploadSlot {
 
 class Application {
   Application(this.id, this.serviceKey, this.serviceCode, this.serviceName, this.status, this.slots, this.requiredSlots,
-      this.requiredUploaded, this.aadhaarMasked, this.fullAadhaarKnown, this.canNumber);
+      this.requiredUploaded, this.aadhaarMasked, this.fullAadhaarKnown, this.canNumber, this.folderPath);
   factory Application.fromJson(Map<String, dynamic> j) => Application(j['id'], j['serviceKey'], j['serviceCode'],
       j['serviceName'], j['status'], [for (final s in j['slots']) UploadSlot.fromJson(s)], j['requiredSlots'],
-      j['requiredUploaded'], j['aadhaarMasked'], j['fullAadhaarKnown'] ?? false, j['canNumber']);
+      j['requiredUploaded'], j['aadhaarMasked'], j['fullAadhaarKnown'] ?? false, j['canNumber'], j['folderPath']);
 
   /// From the uploaded Aadhaar; the full number never comes to the screen.
   final String? aadhaarMasked;
@@ -410,6 +414,9 @@ class Application {
 
   /// The CAN picked in the CAN step.
   final String? canNumber;
+
+  /// Folder on this PC with plain copies of the uploads (one per application).
+  final String? folderPath;
   final String id;
   final String serviceKey;
   final String serviceCode;
@@ -484,4 +491,16 @@ class CanSearchResult {
   final List<String> headers;
   final List<CanRow> rows;
   final bool noRecord;
+}
+
+/// The Shop Agent on the shop PC (connected to the server or not).
+class AgentStatus {
+  AgentStatus(this.online, this.machineName, this.folder, this.folderWritable, this.version);
+  factory AgentStatus.fromJson(Map<String, dynamic> j) =>
+      AgentStatus(j['online'] ?? false, j['machineName'], j['folder'], j['folderWritable'] ?? false, j['version']);
+  final bool online;
+  final String? machineName;
+  final String? folder;
+  final bool folderWritable;
+  final String? version;
 }
