@@ -115,9 +115,9 @@ public sealed partial class PortalRobotService(IServiceScopeFactory scopes, Port
 
             // The saved address may be the site's home page: fall back to the recorded login page.
             var url = string.IsNullOrWhiteSpace(creds.LoginUrl) ? map.LoginUrl : creds.LoginUrl;
-            await page.GotoAsync(url);
+            await GotoAsync(page, url);
             if (!await HasAsync(page, map.UserSelector) && url != map.LoginUrl)
-                await page.GotoAsync(map.LoginUrl);
+                await GotoAsync(page, map.LoginUrl);
             if (!await HasAsync(page, map.UserSelector))
             {
                 // Already logged in from an earlier session (the portal skips the login page)?
@@ -270,6 +270,15 @@ public sealed partial class PortalRobotService(IServiceScopeFactory scopes, Port
 
             var link = await FindServiceLinkAsync(main, menu, code);
             if (link is null)
+            {
+                // The services page may have failed to load on the way (network change): open
+                // it again and look once more before giving up.
+                logger.LogInformation("Service {Code} not found; reloading the services page and trying again", code);
+                await GotoAsync(main, main.Url);
+                await CloseAnnouncementAsync(main);
+                link = await FindServiceLinkAsync(main, menu, code);
+            }
+            if (link is null)
                 return OperationResult<RobotStatus>.Success(Set(portalKey, RobotState.LoggedIn,
                     $"Could not find {code} {name} in the e-Sevai service list. Open it with See e-Sevai screen / Show browser window."));
 
@@ -312,7 +321,7 @@ public sealed partial class PortalRobotService(IServiceScopeFactory scopes, Port
 
     /// Services page -> SEARCH tab -> type the code (e.g. REV-103) -> search (the shop's
     /// way). If that finds nothing: the department's list, filtered or paged through.
-    private static async Task<ILocator?> FindServiceLinkAsync(IPage page, PortalServiceMenus.ServiceMenu menu, string code)
+    private async Task<ILocator?> FindServiceLinkAsync(IPage page, PortalServiceMenus.ServiceMenu menu, string code)
     {
         var linkSelector = menu.ServiceLinkTemplate.Replace("{code}", System.Text.RegularExpressions.Regex.Escape(code));
         async Task<ILocator?> VisibleLinkAsync(int timeoutMs)
@@ -511,7 +520,24 @@ public sealed partial class PortalRobotService(IServiceScopeFactory scopes, Port
     }
 
     /// After pressing Login: wait for the page to finish (navigation, or a message box).
-    private static async Task SettleAsync(IPage page)
+    /// Waits for the page to load. If it shows a browser error page ("Your connection was
+    /// interrupted", ERR_NETWORK_CHANGED, "can't reach this page") or a server error page
+    /// (503, "Server Error"), it reloads it, as the operator would, up to 3 times. Every
+    /// step of the robot waits through here, so every step recovers the same way.
+    private async Task SettleAsync(IPage page)
+    {
+        await WaitLoadAsync(page);
+        for (var attempt = 1; attempt <= 3 && await IsErrorPageAsync(page); attempt++)
+        {
+            logger.LogWarning("Portal page did not load ({Url}); reloading, try {Attempt}", page.Url, attempt);
+            await Task.Delay(TimeSpan.FromSeconds(attempt * 2));
+            try { await page.ReloadAsync(new() { Timeout = 30000 }); }
+            catch (Exception ex) when (ex is PlaywrightException or TimeoutException) { /* still failing: try again */ }
+            await WaitLoadAsync(page);
+        }
+    }
+
+    private static async Task WaitLoadAsync(IPage page)
     {
         try
         {
@@ -519,6 +545,49 @@ public sealed partial class PortalRobotService(IServiceScopeFactory scopes, Port
             await page.WaitForLoadStateAsync(LoadState.NetworkIdle, new() { Timeout = 10000 });
         }
         catch (TimeoutException) { /* slow portal: check whatever is there now */ }
+        catch (PlaywrightException) { /* page closed or navigating */ }
+    }
+
+    /// A browser or server error page instead of the portal. Error pages are short, so only
+    /// short pages are checked (a portal page that mentions an error code is not mistaken).
+    public static async Task<bool> IsErrorPageAsync(IPage page)
+    {
+        if (page.IsClosed) return false;
+        if (page.Url.StartsWith("chrome-error:", StringComparison.OrdinalIgnoreCase) ||
+            page.Url.StartsWith("edge-error:", StringComparison.OrdinalIgnoreCase)) return true;
+        try
+        {
+            var text = await page.EvaluateAsync<string>(
+                "() => document.title + ' ' + (document.body ? document.body.innerText.slice(0, 4000) : '')");
+            return text.Length < 1500 && ErrorPageText().IsMatch(text);
+        }
+        catch (PlaywrightException) { return false; }
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(
+        @"\bERR_[A-Z_]{4,}\b|connection was interrupted|can.t reach this page|site can.t be reached|no internet|" +
+        @"service unavailable|server error in .* application|bad gateway|gateway time-?out|HTTP Error 50\d|" +
+        @"request timed out|the page cannot be displayed",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase)]
+    private static partial System.Text.RegularExpressions.Regex ErrorPageText();
+
+    /// Opens an address; a network error (net::ERR_…) is retried up to 3 times.
+    private async Task GotoAsync(IPage page, string url)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await page.GotoAsync(url, new() { Timeout = 45000 });
+                await SettleAsync(page);
+                return;
+            }
+            catch (PlaywrightException ex) when (attempt < 3 && ex.Message.Contains("net::ERR_"))
+            {
+                logger.LogWarning("Portal address did not open ({Error}); trying again", ex.Message.Split('\n')[0]);
+                await Task.Delay(TimeSpan.FromSeconds(attempt * 2));
+            }
+        }
     }
 
     private async Task<IPage> PageAsync(bool headless)

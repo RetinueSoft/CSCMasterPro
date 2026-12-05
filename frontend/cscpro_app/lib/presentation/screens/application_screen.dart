@@ -567,6 +567,19 @@ class _CanCardState extends ConsumerState<_CanCard> {
   String? _message;
   String? _aadhaarError;
   bool _working = false;
+  bool _typeOther = false;   // search with a number typed here instead of the uploaded one
+
+  @override
+  void initState() {
+    super.initState();
+    // The application already has the applicant's full Aadhaar (from the upload): search
+    // the CAN with it straight away.
+    if (widget.application.fullAadhaarKnown && widget.application.canNumber == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _search();
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -589,7 +602,7 @@ class _CanCardState extends ConsumerState<_CanCard> {
 
   void _search() => _do(() async {
         _aadhaarError = null;
-        final typed = _aadhaar.text.replaceAll(' ', '');
+        final typed = _typeOther || !widget.application.fullAadhaarKnown ? _aadhaar.text.replaceAll(' ', '') : '';
         final r = await ref.read(applicationRepositoryProvider).searchCan(widget.application.id, typed.isEmpty ? null : typed);
         if (mounted) setState(() => (_result = r, _message = r.message));
       });
@@ -624,26 +637,30 @@ class _CanCardState extends ConsumerState<_CanCard> {
               ]),
             ),
           Wrap(spacing: 12, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
-            SizedBox(
-              width: 260,
-              child: TextField(
-                controller: _aadhaar,
-                obscureText: true,
-                keyboardType: TextInputType.number,
-                enabled: !_working,
-                decoration: InputDecoration(
-                  labelText: 'Applicant Aadhaar number',
-                  errorText: _aadhaarError,
-                  helperText: a.fullAadhaarKnown
-                      ? 'Leave empty to use the uploaded Aadhaar (${a.aadhaarMasked})'
-                      : a.aadhaarMasked != null
-                          ? 'Only ${a.aadhaarMasked} was read from the upload: type the full number'
-                          : 'Type the 12-digit number',
-                  helperMaxLines: 2,
-                ),
-                onSubmitted: (_) => _search(),
+            if (a.fullAadhaarKnown && !_typeOther) ...[
+              Text('Applicant Aadhaar: ${a.aadhaarMasked ?? 'from the upload'}', style: theme.textTheme.titleSmall),
+              TextButton(
+                onPressed: _working ? null : () => setState(() => _typeOther = true),
+                child: const Text('Search another number'),
               ),
-            ),
+            ] else
+              SizedBox(
+                width: 260,
+                child: TextField(
+                  controller: _aadhaar,
+                  keyboardType: TextInputType.number,
+                  enabled: !_working,
+                  decoration: InputDecoration(
+                    labelText: 'Applicant Aadhaar number',
+                    errorText: _aadhaarError,
+                    helperText: a.aadhaarMasked != null && !a.fullAadhaarKnown
+                        ? 'Only ${a.aadhaarMasked} was read from the upload: type the full number'
+                        : 'Type the 12-digit number',
+                    helperMaxLines: 2,
+                  ),
+                  onSubmitted: (_) => _search(),
+                ),
+              ),
             FilledButton.icon(onPressed: _working ? null : _search, icon: const Icon(Icons.search), label: const Text('Search CAN')),
             OutlinedButton.icon(
               onPressed: _working ? null : _register,
@@ -652,6 +669,8 @@ class _CanCardState extends ConsumerState<_CanCard> {
             ),
             if (_working) const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
           ]),
+          if (_working && _result == null)
+            const Padding(padding: EdgeInsets.only(top: 8), child: Text('Searching CAN on e-Sevai…')),
           if (_message != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_message!)),
           if (r != null && r.rows.isNotEmpty) ...[
             const SizedBox(height: 8),

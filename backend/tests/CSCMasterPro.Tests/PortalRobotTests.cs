@@ -49,22 +49,44 @@ public class PortalRobotTests : IAsyncLifetime
 
     // Like e-District's CAN search page: Aadhaar + Search; results table (one Aadhaar,
     // two CANs); Proceed; "No Record Found"; Register Can.
+    // Shaped like the live validateAadhar.xhtml (RichFaces), as recorded on 2026-12-05:
+    // the search form is laid out in tables whose text says "Applicant CAN Number" (not
+    // results); the results table (statusform:table, inside statusform:tablePanel) is there
+    // before searching with a "No records found." row; each row's radio button is itself a
+    // small table; Search fills the rows a moment later in the background (AJAX).
     private const string CanPage = """
         <html><body><h1>Income Certificate application</h1>
-        <input id="statusform:aadhar" /> <input id="statusform:aadharNo" />
-        <input type="submit" id="statusform:Search" value="Search" onclick="find(); return false;" />
-        <input type="submit" value="Register Can" onclick="location.href='register.html'; return false;" />
-        <div id="out"></div>
+        <table><tr><td>
+          <table>
+            <tr><td>Applicant CAN Number/ குடிமக்கள் கணக்கு எண் *</td><td><input id="statusform:can" /></td>
+                <td>Applicant Name*</td><td><input id="statusform:aadhar" /></td></tr>
+            <tr><td>Applicant Father Name*</td><td><input /></td><td>Aadhaar Number*</td><td><input id="statusform:aadharNo" /></td></tr>
+          </table>
+          <input type="submit" id="statusform:Search" value="Search" onclick="find(); return false;" />
+          <input type="submit" value="Register Can" onclick="location.href='register.html'; return false;" />
+        </td></tr><tr><td>
+          <table id="statusform:tablePanel"><tr><td>
+            <table id="statusform:table" class="rf-dt">
+              <thead><tr class="rf-dt-shdr"><th></th><th>CAN Number</th><th>Name</th><th>Father / Husband / Guardian / Mother Name</th><th>Aadhaar</th></tr></thead>
+              <tbody id="rows"><tr><td colspan="5">No records found.</td></tr></tbody>
+            </table>
+          </td></tr></table>
+          <table id="statusform:proceedBtn"><tr><td><input type="submit" value="Proceed" onclick="go(); return false;" /></td></tr></table>
+        </td></tr></table>
         <script>
+          function radio(i, v) {
+            return '<table id="statusform:table:' + i + ':canradioid"><tr><td><input type="radio" name="can" value="' + v + '" /></td></tr></table>';
+          }
           function find() {
             var a = document.getElementById('statusform:aadharNo').value;
-            var out = document.getElementById('out');
-            if (a !== '234567890123') { out.innerHTML = '<span>No Record Found</span>'; return; }
-            out.innerHTML =
-              '<table><thead><tr><th>Select</th><th>CAN Number</th><th>Name</th><th>Aadhaar</th></tr></thead><tbody>' +
-              '<tr><td><input type="radio" name="can" value="1" /></td><td>CAN1001</td><td>Ravi K</td><td>234567890123</td></tr>' +
-              '<tr><td><input type="radio" name="can" value="2" /></td><td>CAN1002</td><td>Ravi Kumar</td><td>234567890123</td></tr>' +
-              '</tbody></table><input type="submit" value="Proceed" onclick="go(); return false;" />';
+            setTimeout(function () {
+              var rows = document.getElementById('rows');
+              if (a !== '234567890123') { rows.innerHTML = '<tr><td colspan="5">No records found.</td></tr>'; return; }
+              rows.innerHTML =
+                '<tr class="rf-dt-r rf-dt-fst-r"><td>' + radio(0, 1) + '</td><td>1330000000101</td><td>Ravi K</td><td>Kumar</td><td>234567890123</td></tr>' +
+                '<tr class="rf-dt-r"><td>' + radio(1, 2) + '</td><td>1330000000102</td><td>Ravi Kumar</td><td>Kumar</td><td>234567890123</td></tr>' +
+                '<tr style="display:none"><td colspan="5">hidden footer</td></tr>';
+            }, 1500);
           }
           function go() {
             var r = document.querySelector('input[name=can]:checked');
@@ -214,6 +236,33 @@ public class PortalRobotTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_page_that_fails_to_load_is_reloaded_and_the_step_goes_on()
+    {
+        // The service window first shows Edge's network error page (as on the live site
+        // after a network change); after a reload it shows the instructions page.
+        File.WriteAllText(Path.Combine(_dir, "form.html"), """
+            <html><head><title>Instructions</title></head><body>
+            <h1>Instructions for applying Income Certificate</h1>
+            <input type='submit' value='Proceed' onclick="location.href='can.html'" />
+            <script>
+              if (!localStorage.getItem('formLoaded')) {
+                localStorage.setItem('formLoaded', '1');
+                document.title = 'www.tnesevai.tn.gov.in';
+                document.body.innerHTML = '<h1>Your connection was interrupted</h1><p>A network change was detected.</p><p>ERR_NETWORK_CHANGED</p>';
+              }
+            </script></body></html>
+            """);
+        await _robot.RunLoginAsync("tn.esevai", LocalMap(), Creds, default);
+        await _robot.SubmitCaptchaAsync("tn.esevai", "GOOD", default);
+
+        var opened = await _robot.OpenServiceAsync("tn.esevai", "REV-103", "Income Certificate", default);
+
+        Assert.Contains("pressed Proceed", opened.Value!.Message);
+        Assert.Contains("can.html", _robot.Page!.Url);
+        Assert.False(await PortalRobotService.IsErrorPageAsync(_robot.Page));
+    }
+
+    [Fact]
     public async Task Can_search_shows_every_can_masks_aadhaar_and_selects_the_picked_row()
     {
         await _robot.RunLoginAsync("tn.esevai", LocalMap(), Creds, default);
@@ -223,13 +272,13 @@ public class PortalRobotTests : IAsyncLifetime
         var found = (await _robot.SearchCanAsync("tn.esevai", "234567890123", default)).Value!;
 
         Assert.False(found.NoRecord);
-        Assert.Equal(["Select", "CAN Number", "Name", "Aadhaar"], found.Headers);
-        Assert.Equal(["CAN1001", "CAN1002"], found.Rows.Select(r => r.CanNumber));
+        Assert.Equal(["", "CAN Number", "Name", "Father / Husband / Guardian / Mother Name", "Aadhaar"], found.Headers);
+        Assert.Equal(["1330000000101", "1330000000102"], found.Rows.Select(r => r.CanNumber));   // read after the AJAX update
         Assert.All(found.Rows, r => Assert.DoesNotContain("234567890123", string.Join(" ", r.Cells)));
         Assert.Contains("XXXX XXXX 0123", found.Rows[0].Cells);
 
         var picked = await _robot.SelectCanAsync("tn.esevai", 1, default);   // second CAN
-        Assert.Contains("CAN1002", picked.Value!.Message);
+        Assert.Contains("1330000000102", picked.Value!.Message);
         Assert.Contains("apply.html?can=2", _robot.Page!.Url);
     }
 
@@ -242,7 +291,7 @@ public class PortalRobotTests : IAsyncLifetime
 
         var none = (await _robot.SearchCanAsync("tn.esevai", "987654321098", default)).Value!;
         Assert.True(none.NoRecord);
-        Assert.Contains("No Record Found", none.Message);
+        Assert.Contains("No records found", none.Message);
 
         var reg = await _robot.RegisterCanAsync("tn.esevai", default);
         Assert.Contains("registration form is open", reg.Value!.Message);
