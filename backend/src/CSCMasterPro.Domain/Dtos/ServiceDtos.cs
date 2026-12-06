@@ -155,7 +155,9 @@ public record ApplicationDto(
     Guid Id, string ServiceKey, string ServiceCode, string ServiceName, CSCMasterPro.Domain.Entities.JobStatus Status,
     IReadOnlyDictionary<string, string> Answers, IReadOnlyList<UploadSlot> Slots,
     int RequiredSlots, int RequiredUploaded, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
-    string? AadhaarMasked = null, bool FullAadhaarKnown = false, string? CanNumber = null, string? FolderPath = null);
+    string? AadhaarMasked = null, bool FullAadhaarKnown = false, string? CanNumber = null, string? FolderPath = null,
+    bool HasPortalForm = false);
+// HasPortalForm: the robot can fill this service's application form (a recorded form map exists).
 // FolderPath: where plain copies of this application's uploads are kept on this PC.
 // AadhaarMasked / FullAadhaarKnown: from the uploaded Aadhaar (the full number never leaves the server).
 // RequiredSlots / RequiredUploaded count only "at the start" documents; "before payment"
@@ -172,7 +174,8 @@ public record PortalFormDto(IReadOnlyList<PortalFormFieldDto> Fields, string Sta
 // press Register on e-Sevai) > done (CAN created) / error.
 
 public record PortalFormFieldDto(
-    string Name, string Label, string Kind, string? Value, IReadOnlyList<FormOptionDto>? Options, bool Required);
+    string Name, string Label, string Kind, string? Value, IReadOnlyList<FormOptionDto>? Options, bool Required, bool ReadOnly = false,
+    string? ShownWhen = null);
 
 public record FormOptionDto(string Value, string Text);
 

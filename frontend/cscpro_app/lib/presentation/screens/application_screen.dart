@@ -237,6 +237,12 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
         Text('3. Citizen account (CAN)', style: theme.textTheme.titleMedium),
         const SizedBox(height: 8),
         _CanCard(application: a, onChanged: _load),
+        if (a.hasPortalForm && a.canNumber != null) ...[
+          const SizedBox(height: 20),
+          Text('4. Application form (${a.serviceCode})', style: theme.textTheme.titleMedium),
+          const SizedBox(height: 8),
+          _ServiceFormCard(application: a, onChanged: _load),
+        ],
       ],
       const SizedBox(height: 40),
     ]);
@@ -431,6 +437,16 @@ class _EsevaiLoginCardState extends ConsumerState<_EsevaiLoginCard> {
     _run(() => ref.read(portalRepositoryProvider).submitCaptcha(_portal, text));
   }
 
+  /// Writes the fields of the e-Sevai form now open to a file, to build its field map.
+  Future<void> _recordForm() async {
+    try {
+      final file = await ref.read(portalRepositoryProvider).recordForm(_portal);
+      if (mounted) showMessage(context, 'Form fields recorded: $file');
+    } on ApiException catch (e) {
+      if (mounted) showMessage(context, e.message, error: true);
+    }
+  }
+
   Future<void> _seeScreen() async {
     try {
       final png = await ref.read(portalRepositoryProvider).screen(_portal);
@@ -497,12 +513,16 @@ class _EsevaiLoginCardState extends ConsumerState<_EsevaiLoginCard> {
             if (browserOpen)
               PopupMenuButton<String>(
                 tooltip: 'More',
-                onSelected: (v) => v == 'screen'
-                    ? _seeScreen()
-                    : _run(() => ref.read(portalRepositoryProvider).show(_portal)),
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'screen', child: Text('See e-Sevai screen')),
-                  PopupMenuItem(value: 'show', child: Text('Show browser window')),
+                onSelected: (v) => switch (v) {
+                  'screen' => _seeScreen(),
+                  'record' => _recordForm(),
+                  _ => _run(() => ref.read(portalRepositoryProvider).show(_portal)),
+                },
+                itemBuilder: (_) => [
+                  const PopupMenuItem(value: 'screen', child: Text('See e-Sevai screen')),
+                  const PopupMenuItem(value: 'show', child: Text('Show browser window')),
+                  if (ref.read(sessionProvider).isAdmin)
+                    const PopupMenuItem(value: 'record', child: Text('Record form fields (admin)')),
                 ],
               ),
           ]),
@@ -753,6 +773,74 @@ class _CanCardState extends ConsumerState<_CanCard> {
               ),
             ),
           ],
+        ]),
+      ),
+    );
+  }
+}
+
+/// Step 4: the service's own application form on e-Sevai (after the CAN), checked in the
+/// app and filled by the robot; e-Sevai's Submit only when the operator presses it.
+class _ServiceFormCard extends ConsumerStatefulWidget {
+  const _ServiceFormCard({required this.application, required this.onChanged});
+  final Application application;
+  final VoidCallback onChanged;
+
+  @override
+  ConsumerState<_ServiceFormCard> createState() => _ServiceFormCardState();
+}
+
+class _ServiceFormCardState extends ConsumerState<_ServiceFormCard> {
+  bool _working = false;
+  String? _message;
+
+  Future<void> _open() async {
+    final a = widget.application;
+    setState(() => (_working = true, _message = 'Reading the ${a.serviceCode} form on e-Sevai…'));
+    try {
+      final form = await ref.read(applicationRepositoryProvider).openServiceForm(a.id);
+      if (!mounted) return;
+      setState(() => _message = null);
+      final result = await showDialog<String?>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => CanRegistrationDialog(
+          applicationId: a.id,
+          form: form,
+          serviceForm: true,
+          title: '${a.serviceCode} ${a.serviceName}: application form on e-Sevai',
+        ),
+      );
+      if (!mounted) return;
+      if (result == 'submitted') setState(() => _message = 'Submitted on e-Sevai. Next: upload the documents, then payment.');
+      widget.onChanged();
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _message = e.message);
+    } finally {
+      if (mounted) setState(() => _working = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Expanded(
+              child: Text("The robot reads the e-Sevai form (the applicant's details come from the CAN). "
+                  "You check it and give what is missing; e-Sevai's Submit only when you press it."),
+            ),
+            const SizedBox(width: 12),
+            FilledButton.icon(
+              onPressed: _working ? null : _open,
+              icon: const Icon(Icons.edit_document),
+              label: const Text('Fill application form'),
+            ),
+          ]),
+          if (_working) const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator()),
+          if (_message != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_message!)),
         ]),
       ),
     );

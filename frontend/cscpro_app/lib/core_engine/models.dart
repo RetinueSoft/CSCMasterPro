@@ -403,10 +403,10 @@ class UploadSlot {
 
 class Application {
   Application(this.id, this.serviceKey, this.serviceCode, this.serviceName, this.status, this.slots, this.requiredSlots,
-      this.requiredUploaded, this.aadhaarMasked, this.fullAadhaarKnown, this.canNumber, this.folderPath);
+      this.requiredUploaded, this.aadhaarMasked, this.fullAadhaarKnown, this.canNumber, this.folderPath, this.hasPortalForm);
   factory Application.fromJson(Map<String, dynamic> j) => Application(j['id'], j['serviceKey'], j['serviceCode'],
       j['serviceName'], j['status'], [for (final s in j['slots']) UploadSlot.fromJson(s)], j['requiredSlots'],
-      j['requiredUploaded'], j['aadhaarMasked'], j['fullAadhaarKnown'] ?? false, j['canNumber'], j['folderPath']);
+      j['requiredUploaded'], j['aadhaarMasked'], j['fullAadhaarKnown'] ?? false, j['canNumber'], j['folderPath'], j['hasPortalForm'] ?? false);
 
   /// From the uploaded Aadhaar; the full number never comes to the screen.
   final String? aadhaarMasked;
@@ -417,6 +417,9 @@ class Application {
 
   /// Folder on this PC with plain copies of the uploads (one per application).
   final String? folderPath;
+
+  /// The robot can fill this service's application form on the portal (after the CAN).
+  final bool hasPortalForm;
   final String id;
   final String serviceKey;
   final String serviceCode;
@@ -521,7 +524,8 @@ class PortalForm {
 }
 
 class PortalFormField {
-  PortalFormField(this.name, this.label, this.kind, this.value, this.options, this.required);
+  PortalFormField(this.name, this.label, this.kind, this.value, this.options, this.required,
+      [this.readOnly = false, this.shownWhen]);
   factory PortalFormField.fromJson(Map<String, dynamic> j) => PortalFormField(
         j['name'],
         j['label'],
@@ -529,7 +533,16 @@ class PortalFormField {
         j['value'],
         j['options'] == null ? null : [for (final o in j['options']) FormOption(o['value'], o['text'])],
         j['required'] ?? false,
+        j['readOnly'] ?? false,
+        j['shownWhen'],
       );
+
+  /// "field=Text": shown only while that field's chosen option starts with Text (e.g. the
+  /// certificate number when "family member has a certificate" is Yes).
+  final String? shownWhen;
+
+  /// Shown for checking only (the portal has it, e.g. from the CAN).
+  final bool readOnly;
   final String name;
   final String label;
   final String kind; // text, digits, select, date, check

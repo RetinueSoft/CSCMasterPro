@@ -327,6 +327,9 @@ namespace CSCMasterPro.Infrastructure.Migrations
                         .HasPrecision(12, 2)
                         .HasColumnType("numeric(12,2)");
 
+                    b.Property<string>("ServiceFormJson")
+                        .HasColumnType("text");
+
                     b.Property<string>("ServiceTypeKey")
                         .IsRequired()
                         .HasMaxLength(80)

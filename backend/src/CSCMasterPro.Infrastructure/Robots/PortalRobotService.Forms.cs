@@ -27,30 +27,7 @@ public sealed partial class PortalRobotService
         {
             if (await CanFormPageAsync() is not { } page)
                 return OperationResult<PortalFormDto>.Conflict("The CAN registration form is not open. Press Register new CAN.");
-            var fields = new List<PortalFormFieldDto>();
-            foreach (var f in CanForm)
-            {
-                ct.ThrowIfCancellationRequested();
-                if (!await OnPageAsync(page, f)) continue;   // the portal no longer has it (e.g. occupation)
-                var known = saved?.GetValueOrDefault(f.Name);
-                if (f.Kind != FormFieldKind.Select)
-                {
-                    var value = known ?? GuessText(f, profile);
-                    fields.Add(new(f.Name, f.Label, KindName(f.Kind), value, null, f.Required));
-                    continue;
-                }
-                var select = page.Locator(f.Selector).First;
-                var options = await select.IsVisibleAsync()
-                    ? await WaitForOptionsAsync(select, TimeSpan.FromSeconds(f.Guess == FormGuess.None ? 2 : 4))
-                    : [];
-                var choice = known is not null && options.Any(o => o.Value == known) ? known : GuessOption(f, options, profile);
-                if (choice is not null && await select.InputValueAsync() != choice)
-                {
-                    await select.SelectOptionAsync(new SelectOptionValue { Value = choice });
-                    await SettleListsAsync(page);
-                }
-                fields.Add(new(f.Name, f.Label, "select", choice, options.Select(o => new FormOptionDto(o.Value, o.Text)).ToList(), f.Required));
-            }
+            var fields = await ReadFieldsAsync(page, CanForm, profile, saved, ct);
             return OperationResult<PortalFormDto>.Success(new PortalFormDto(fields, "edit",
                 "Check every detail (empty ones are needed), then press Fill e-Sevai and send OTP."));
         }
@@ -73,32 +50,8 @@ public sealed partial class PortalRobotService
         {
             if (await CanFormPageAsync() is not { } page)
                 return OperationResult<IReadOnlyList<PortalFormFieldDto>>.Conflict("The CAN registration form is not open.");
-            var f = CanForm.FirstOrDefault(x => x.Name == field && x.Kind == FormFieldKind.Select);
-            if (f is null) return OperationResult<IReadOnlyList<PortalFormFieldDto>>.Invalid("Not a list on the form.");
-            var index = CanForm.ToList().IndexOf(f);
-            // The next list (e.g. taluk after district) is reloaded by the portal: wait until it changes.
-            var next = CanForm.Skip(index + 1).FirstOrDefault(x => x.Kind == FormFieldKind.Select);
-            var before = next is null ? null : await OptionTextsAsync(page.Locator(next.Selector).First);
-            await page.Locator(f.Selector).First.SelectOptionAsync(new SelectOptionValue { Value = value });
-            await SettleListsAsync(page);
-            if (next is not null && before is not null)
-            {
-                var until = DateTime.UtcNow.AddSeconds(5);
-                while (DateTime.UtcNow < until && await OptionTextsAsync(page.Locator(next.Selector).First) == before)
-                    await Task.Delay(300, ct);
-            }
-
-            var lists = new List<PortalFormFieldDto>();
-            foreach (var other in CanForm.Where(x => x.Kind == FormFieldKind.Select))
-            {
-                var select = page.Locator(other.Selector).First;
-                if (!await select.IsVisibleAsync()) continue;
-                // Lists after the changed one may still be loading: give them a moment.
-                var later = CanForm.ToList().IndexOf(other) > index;
-                var options = await WaitForOptionsAsync(select, TimeSpan.FromSeconds(later ? 3 : 0));
-                lists.Add(new(other.Name, other.Label, "select", await select.InputValueAsync() is { Length: > 0 } v ? v : null,
-                    options.Select(o => new FormOptionDto(o.Value, o.Text)).ToList(), other.Required));
-            }
+            var lists = await ChooseInAsync(page, CanForm, field, value, ct);
+            if (lists is null) return OperationResult<IReadOnlyList<PortalFormFieldDto>>.Invalid("Not a list on the form.");
             return OperationResult<IReadOnlyList<PortalFormFieldDto>>.Success(lists);
         }
         catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
@@ -120,24 +73,7 @@ public sealed partial class PortalRobotService
         {
             if (await CanFormPageAsync() is not { } page)
                 return OperationResult<PortalFormDto>.Conflict("The CAN registration form is not open.");
-            var problems = new List<string>();
-            foreach (var f in CanForm)
-            {
-                ct.ThrowIfCancellationRequested();
-                var value = values.GetValueOrDefault(f.Name)?.Trim() ?? "";
-                if (value.Length == 0 && f.Kind != FormFieldKind.Check) continue;
-                if (!await OnPageAsync(page, f)) continue;
-                var ok = f.Kind switch
-                {
-                    FormFieldKind.Text => await TypeAsync(page, f.Selector, value),
-                    FormFieldKind.Digits => await TypeAsync(page, f.Selector, new string(value.Where(char.IsDigit).ToArray())),
-                    FormFieldKind.Date => await SetDateAsync(page, f.Selector, value),
-                    FormFieldKind.Check => await TickAsync(page, f.Selector, value == "true"),
-                    _ => await PickValueAsync(page, f.Selector, value),
-                };
-                if (!ok && f.Kind != FormFieldKind.Check) problems.Add(f.Label);
-                logger.LogInformation("CAN form field {Field}: {Result}", f.Name, ok ? "filled" : "NOT filled");
-            }
+            var problems = await FillFieldsAsync(page, CanForm, values, ct);
             if (problems.Count > 0)
                 return OperationResult<PortalFormDto>.Success(new PortalFormDto([], "edit", $"Could not fill: {string.Join(", ", problems)}."));
             // Messages left from an earlier try are not judged: only what Generate OTP brings.
@@ -263,6 +199,7 @@ public sealed partial class PortalRobotService
             await Task.Delay(1500, ct);
             await proceed.ClickAsync();
             await SettleAsync(page);
+            await RecordFormAsync(page, FormFileName(page.Url));   // the service's application form
             var message = can is null
                 ? "Registered on e-Sevai. The CAN number was not shown: search the CAN."
                 : $"CAN {can} registered on e-Sevai.";
@@ -299,6 +236,337 @@ public sealed partial class PortalRobotService
               .map(e => e.innerText.trim())
               .filter((t, i, all) => all.indexOf(t) === i)
             """)];
+
+    // ---------------- form engine (any recorded form) ----------------
+
+    /// Each field with its value (saved by the operator, or guessed from the application) and,
+    /// for lists, the portal's own choices; read-only fields show what the portal has.
+    private async Task<List<PortalFormFieldDto>> ReadFieldsAsync(IPage page, IReadOnlyList<FormField> map,
+        IReadOnlyDictionary<string, string> profile, IReadOnlyDictionary<string, string>? saved, CancellationToken ct)
+    {
+        var fields = new List<PortalFormFieldDto>();
+        foreach (var f in map)
+        {
+            ct.ThrowIfCancellationRequested();
+            // The portal no longer has it (e.g. occupation); fields shown after an answer may come later.
+            if (f.ShownWhen is null && f.Kind != FormFieldKind.Radio && !await OnPageAsync(page, f)) continue;
+            if (f.ReadOnly)
+            {
+                fields.Add(new(f.Name, f.Label, "text", await ShownValueAsync(page, f.Selector), null, false, true));
+                continue;
+            }
+            var known = saved?.GetValueOrDefault(f.Name);
+            if (f.Kind == FormFieldKind.Radio)
+            {
+                // It may appear only after the list before it is picked: give it a moment.
+                try { await page.Locator(f.Selector).First.WaitForAsync(new() { State = WaitForSelectorState.Attached, Timeout = 4000 }); }
+                catch (TimeoutException) { /* not shown yet: offered with no choices */ }
+                var choices = await RadioOptionsAsync(page, f.Selector);
+                var picked = await CheckedRadioAsync(page, f.Selector);
+                var value = known is not null && choices.Any(o => o.Value == known) ? known
+                    : picked ?? GuessOption(f, choices, profile);
+                if (value is not null && value != picked) await ClickRadioAsync(page, f.Selector, value);
+                fields.Add(new(f.Name, f.Label, "radio", value, choices.Select(o => new FormOptionDto(o.Value, o.Text)).ToList(), f.Required, ShownWhen: f.ShownWhen));
+                continue;
+            }
+            if (f.Kind != FormFieldKind.Select)
+            {
+                fields.Add(new(f.Name, f.Label, KindName(f.Kind), known ?? GuessText(f, profile), null, f.Required, ShownWhen: f.ShownWhen));
+                continue;
+            }
+            var select = page.Locator(f.Selector).First;
+            var options = await select.IsVisibleAsync()
+                ? await WaitForOptionsAsync(select, TimeSpan.FromSeconds(f.Guess == FormGuess.None ? 2 : 4))
+                : [];
+            var choice = known is not null && options.Any(o => o.Value == known) ? known : GuessOption(f, options, profile);
+            if (choice is not null && await select.InputValueAsync() != choice)
+            {
+                await select.SelectOptionAsync(new SelectOptionValue { Value = choice });
+                await SettleListsAsync(page);
+            }
+            fields.Add(new(f.Name, f.Label, "select", choice, options.Select(o => new FormOptionDto(o.Value, o.Text)).ToList(), f.Required));
+        }
+        return fields;
+    }
+
+    /// A list changed in the app: pick it on the portal, wait for the next list to reload, and
+    /// return every list as it is now. Null when the field is not a list on the form.
+    private async Task<List<PortalFormFieldDto>?> ChooseInAsync(IPage page, IReadOnlyList<FormField> map, string field, string value, CancellationToken ct)
+    {
+        var f = map.FirstOrDefault(x => x.Name == field && x.Kind is FormFieldKind.Select or FormFieldKind.Radio && !x.ReadOnly);
+        if (f is null) return null;
+        var index = map.ToList().IndexOf(f);
+        var next = map.Skip(index + 1).FirstOrDefault(x => x.Kind == FormFieldKind.Select && !x.ReadOnly);
+        var before = next is null ? null : await OptionTextsAsync(page.Locator(next.Selector).First);
+        if (f.Kind == FormFieldKind.Radio) await ClickRadioAsync(page, f.Selector, value);
+        else await page.Locator(f.Selector).First.SelectOptionAsync(new SelectOptionValue { Value = value });
+        await SettleListsAsync(page);
+        if (next is not null && before is not null)
+        {
+            var until = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < until && await OptionTextsAsync(page.Locator(next.Selector).First) == before)
+                await Task.Delay(300, ct);
+        }
+        if (f.CopyTo is { Length: > 0 }) await CopyChoicesAsync(page, map, ct);
+        var lists = new List<PortalFormFieldDto>();
+        foreach (var radio in map.Where(x => x.Kind == FormFieldKind.Radio && !x.ReadOnly))
+            lists.Add(new(radio.Name, radio.Label, "radio", await CheckedRadioAsync(page, radio.Selector),
+                (await RadioOptionsAsync(page, radio.Selector)).Select(o => new FormOptionDto(o.Value, o.Text)).ToList(), radio.Required, ShownWhen: radio.ShownWhen));
+        foreach (var other in map.Where(x => x.Kind == FormFieldKind.Select && !x.ReadOnly))
+        {
+            var select = page.Locator(other.Selector).First;
+            if (!await select.IsVisibleAsync()) continue;
+            var later = map.ToList().IndexOf(other) > index;   // may still be loading
+            var options = await WaitForOptionsAsync(select, TimeSpan.FromSeconds(later ? 3 : 0));
+            lists.Add(new(other.Name, other.Label, "select", await select.InputValueAsync() is { Length: > 0 } v ? v : null,
+                options.Select(o => new FormOptionDto(o.Value, o.Text)).ToList(), other.Required));
+        }
+        return lists;
+    }
+
+    /// The operator picked a list that is copied to others (father's community / caste): in
+    /// form order, each target gets the option with the same name as its source, once its list
+    /// has loaded (the requested community loads only after the mother's caste).
+    private async Task CopyChoicesAsync(IPage page, IReadOnlyList<FormField> map, CancellationToken ct)
+    {
+        var sourceOf = map.Where(x => x.CopyTo is not null).SelectMany(x => x.CopyTo!.Select(t => (Target: t, Source: x))).ToDictionary(p => p.Target, p => p.Source);
+        foreach (var target in map.Where(x => sourceOf.ContainsKey(x.Name)))
+        {
+            ct.ThrowIfCancellationRequested();
+            var text = await ShownValueAsync(page, sourceOf[target.Name].Selector);
+            if (text is null) continue;
+            var select = page.Locator(target.Selector).First;
+            if (!await select.IsVisibleAsync()) continue;
+            var options = await WaitForOptionsAsync(select, TimeSpan.FromSeconds(5));
+            var match = options.FirstOrDefault(o => string.Equals(o.Text, text, StringComparison.OrdinalIgnoreCase)).Value
+                        ?? BestOption(options, [text]);
+            if (match is null || await select.InputValueAsync() == match) continue;
+            var index = map.ToList().IndexOf(target);
+            var next = map.Skip(index + 1).FirstOrDefault(x => x.Kind == FormFieldKind.Select && !x.ReadOnly);
+            var before = next is null ? null : await OptionTextsAsync(page.Locator(next.Selector).First);
+            await select.SelectOptionAsync(new SelectOptionValue { Value = match });
+            await SettleListsAsync(page);
+            if (next is not null && before is not null)
+            {
+                var until = DateTime.UtcNow.AddSeconds(5);
+                while (DateTime.UtcNow < until && await OptionTextsAsync(page.Locator(next.Selector).First) == before)
+                    await Task.Delay(300, ct);
+            }
+            logger.LogInformation("Copied {Text} to {Field}", text, target.Name);
+        }
+    }
+
+    /// Fills the fields with the values the operator checked; returns the ones that failed.
+    private async Task<List<string>> FillFieldsAsync(IPage page, IReadOnlyList<FormField> map, IReadOnlyDictionary<string, string> values, CancellationToken ct)
+    {
+        var problems = new List<string>();
+        foreach (var f in map.Where(x => !x.ReadOnly))
+        {
+            ct.ThrowIfCancellationRequested();
+            var value = values.GetValueOrDefault(f.Name)?.Trim() ?? "";
+            if (value.Length == 0 && f.Kind != FormFieldKind.Check) continue;
+            if (f.ShownWhen is null && !await OnPageAsync(page, f)) continue;
+            if (f.ShownWhen is { } rule && values.GetValueOrDefault(rule.Split('=')[0]) is { } answer && !await ShownForAsync(page, map, rule, answer)) continue;
+            var ok = f.Kind switch
+            {
+                FormFieldKind.Text => await TypeAsync(page, f.Selector, value),
+                FormFieldKind.Digits => await TypeAsync(page, f.Selector, new string(value.Where(char.IsDigit).ToArray())),
+                FormFieldKind.Date => await SetDateAsync(page, f.Selector, value),
+                FormFieldKind.Check => await TickAsync(page, f.Selector, value == "true"),
+                FormFieldKind.Radio => await ClickRadioAsync(page, f.Selector, value),
+                _ => await PickValueAsync(page, f.Selector, value),
+            };
+            if (ok && f.Kind == FormFieldKind.Radio) await SettleListsAsync(page);   // may show more fields
+            if (!ok && f.Kind != FormFieldKind.Check) problems.Add(f.Label);
+            logger.LogInformation("Form field {Field}: {Result}", f.Name, ok ? "filled" : "NOT filled");
+        }
+        return problems;
+    }
+
+    /// Is a "field=Text" rule met by the answer given (its option's text starts with Text)?
+    private static async Task<bool> ShownForAsync(IPage page, IReadOnlyList<FormField> map, string rule, string answer)
+    {
+        var parts = rule.Split('=', 2);
+        var field = map.FirstOrDefault(x => x.Name == parts[0]);
+        if (field is null) return true;
+        var options = field.Kind == FormFieldKind.Radio ? await RadioOptionsAsync(page, field.Selector) : [];
+        var text = options.FirstOrDefault(o => o.Value == answer).Text ?? answer;
+        return text.StartsWith(parts[1], StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// The choice buttons of a group: value and the text beside each (its label).
+    private static async Task<List<(string Value, string Text)>> RadioOptionsAsync(IPage page, string selector)
+    {
+        var all = await page.Locator(selector).EvaluateAllAsync<string[][]>("""
+            els => els.map(e => {
+              const l = e.id ? document.querySelector(`label[for="${CSS.escape(e.id)}"]`) : null;
+              const t = (l && l.innerText) || (e.parentElement ? e.parentElement.innerText : '') || e.value;
+              return [e.value, (t || '').replace(/\s+/g, ' ').trim()];
+            })
+            """);
+        return [.. all.Where(o => o.Length == 2).Select(o => (o[0], o[1]))];
+    }
+
+    private static async Task<string?> CheckedRadioAsync(IPage page, string selector) =>
+        await page.Locator(selector).EvaluateAllAsync<string?>("els => { const c = els.find(e => e.checked); return c ? c.value : null; }");
+
+    private static async Task<bool> ClickRadioAsync(IPage page, string selector, string value)
+    {
+        var radios = page.Locator(selector);
+        for (var i = 0; i < await radios.CountAsync(); i++)
+        {
+            var r = radios.Nth(i);
+            if (await r.GetAttributeAsync("value") != value) continue;
+            if (!await r.IsCheckedAsync()) await r.ClickAsync();
+            return true;
+        }
+        return false;
+    }
+
+    /// What a field shows now: a box's text, or a list's chosen option.
+    private static async Task<string?> ShownValueAsync(IPage page, string selector)
+    {
+        var el = page.Locator(selector).First;
+        var text = await el.EvaluateAsync<string>(
+            "e => e.tagName === 'SELECT' ? (e.selectedIndex > 0 ? e.options[e.selectedIndex].text : '') : (e.value || '')");
+        return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
+    }
+
+    // ---------------- service application forms (REV-101 …) ----------------
+
+    private async Task<IPage?> FormPageAsync(PortalFormMap map)
+    {
+        if (Page is { IsClosed: false } page && await page.Locator(map.Marker).First.IsVisibleAsync()) return page;
+        foreach (var w in (_context?.Pages ?? []).Where(p => !p.IsClosed).Reverse())
+            if (await w.Locator(map.Marker).First.IsVisibleAsync())
+            {
+                Page = w;
+                HookDialogs(w);
+                return w;
+            }
+        return null;
+    }
+
+    public async Task<bool> IsFormOpenAsync(PortalFormMap map) => await FormPageAsync(map) is not null;
+
+    public async Task<OperationResult<PortalFormDto>> OpenServiceFormAsync(PortalFormMap map,
+        IReadOnlyDictionary<string, string> profile, IReadOnlyDictionary<string, string>? saved, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (await FormPageAsync(map) is not { } page)
+                return OperationResult<PortalFormDto>.Conflict($"The {map.Title} form is not open on e-Sevai. Pick the CAN first.");
+            var fields = await ReadFieldsAsync(page, map.Fields, profile, saved, ct);
+            return OperationResult<PortalFormDto>.Success(new PortalFormDto(fields, "edit",
+                "Check the applicant's details (from the CAN) and give the ones still needed, then press Fill e-Sevai."));
+        }
+        catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
+        {
+            return OperationResult<PortalFormDto>.Invalid($"Could not read the form: {ex.Message.Split('\n')[0]}");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<OperationResult<IReadOnlyList<PortalFormFieldDto>>> ChooseServiceFormOptionAsync(PortalFormMap map, string field, string value, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (await FormPageAsync(map) is not { } page)
+                return OperationResult<IReadOnlyList<PortalFormFieldDto>>.Conflict("The form is not open on e-Sevai.");
+            var lists = await ChooseInAsync(page, map.Fields, field, value, ct);
+            return lists is null
+                ? OperationResult<IReadOnlyList<PortalFormFieldDto>>.Invalid("Not a list on the form.")
+                : OperationResult<IReadOnlyList<PortalFormFieldDto>>.Success(lists);
+        }
+        catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
+        {
+            return OperationResult<IReadOnlyList<PortalFormFieldDto>>.Invalid($"Could not change the list: {ex.Message.Split('\n')[0]}");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// Fills the form; nothing is submitted (stage "submit": the operator presses Submit in the app).
+    public async Task<OperationResult<PortalFormDto>> FillServiceFormAsync(PortalFormMap map, IReadOnlyDictionary<string, string> values, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (await FormPageAsync(map) is not { } page)
+                return OperationResult<PortalFormDto>.Conflict("The form is not open on e-Sevai.");
+            var problems = await FillFieldsAsync(page, map.Fields, values, ct);
+            return OperationResult<PortalFormDto>.Success(problems.Count > 0
+                ? new PortalFormDto([], "edit", $"Could not fill: {string.Join(", ", problems)}.")
+                : new PortalFormDto([], "submit", "Filled on e-Sevai. Check the e-Sevai screen if you like, then press Submit on e-Sevai."));
+        }
+        catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
+        {
+            return OperationResult<PortalFormDto>.Invalid($"Could not fill the form: {ex.Message.Split('\n')[0]}");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// Presses the form's Submit: only after the operator pressed "Submit on e-Sevai". Done when
+    /// e-Sevai moves to its next page (it is recorded for the next step: documents / payment);
+    /// e-Sevai's error otherwise.
+    public async Task<OperationResult<PortalFormDto>> SubmitServiceFormAsync(PortalFormMap map, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (map.SubmitButton is null) return OperationResult<PortalFormDto>.Invalid("This form has no Submit button recorded.");
+            if (await FormPageAsync(map) is not { } page)
+                return OperationResult<PortalFormDto>.Conflict("The form is not open on e-Sevai.");
+            var url = page.Url;
+            _lastDialog = null;
+            await page.Locator(map.SubmitButton).First.ClickAsync();
+            logger.LogInformation("Submit pressed on {Form}", map.Key);
+            await SettleAsync(page);
+
+            List<string> messages = [];
+            var started = DateTime.UtcNow;
+            while (true)
+            {
+                var moved = page.Url != url || !await page.Locator(map.Marker).First.IsVisibleAsync();
+                messages = (await PortalMessagesAsync(page)).Concat(await RedTextsAsync(page)).Distinct().Where(IsErrorText).ToList();
+                if (moved && messages.Count == 0)
+                {
+                    await RecordFormAsync(page, FormFileName(page.Url));   // the next step's page
+                    var heading = await page.EvaluateAsync<string>(
+                        "() => { const h = document.querySelector('h1, h2, h3, legend, .pgheading, .rf-p-hdr'); return h ? h.innerText.trim() : document.title; }");
+                    var message = $"Submitted on e-Sevai. Next page: {heading}".Trim();
+                    logger.LogInformation("{Message}", message);
+                    Set(_status.PortalKey, RobotState.LoggedIn, message, _status.OpenServiceCode);
+                    return OperationResult<PortalFormDto>.Success(new PortalFormDto([], "done", message));
+                }
+                var waited = DateTime.UtcNow - started;
+                if (messages.Count > 0 && waited > TimeSpan.FromSeconds(2) || waited > TimeSpan.FromSeconds(15)) break;
+                await Task.Delay(500, ct);
+            }
+            var text = messages.Count > 0 ? string.Join(" ", messages)
+                : _lastDialog ?? "e-Sevai gave no answer to Submit. Look at the e-Sevai window (Show browser window).";
+            logger.LogInformation("Submit did not go through: {Messages}", text);
+            return OperationResult<PortalFormDto>.Success(new PortalFormDto([], "submit", text));
+        }
+        catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
+        {
+            return OperationResult<PortalFormDto>.Invalid($"Submit did not go through: {ex.Message.Split('\n')[0]}");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
 
     // ---------------- helpers ----------------
 
@@ -339,6 +607,8 @@ public sealed partial class PortalRobotService
                 : profile.ContainsKey(CanonicalKeys.FatherNameEn) || profile.ContainsKey(CanonicalKeys.FatherOrHusbandEn) && gender.StartsWith('M') ? Option(options, "Father")
                 : null,
             FormGuess.Closest => values.Count > 0 ? BestOption(options, values) : null,
+            // An answer "yes" / "no" (e.g. "Does a parent have a certificate?") picks Yes / No.
+            FormGuess.YesNo => values.Count > 0 ? Option(options, values[0].StartsWith('y') || values[0].StartsWith('Y') ? "Yes" : "No") : null,
             _ => null,
         };
     }
@@ -358,7 +628,15 @@ public sealed partial class PortalRobotService
         var select = page.Locator(selector).First;
         if (!await select.IsVisibleAsync()) return false;
         if (await select.InputValueAsync() == value) return true;
+        // The list may still hold the choices of the previous parent (e.g. castes of another
+        // community) until the portal reloads it: wait for the wanted choice.
+        var until = DateTime.UtcNow.AddSeconds(8);
         var options = await WaitForOptionsAsync(select, TimeSpan.FromSeconds(6));
+        while (options.All(o => o.Value != value) && DateTime.UtcNow < until)
+        {
+            await Task.Delay(300);
+            options = await WaitForOptionsAsync(select, TimeSpan.Zero);
+        }
         if (options.All(o => o.Value != value)) return false;
         await select.SelectOptionAsync(new SelectOptionValue { Value = value });
         await SettleListsAsync(page);
@@ -389,7 +667,11 @@ public sealed partial class PortalRobotService
     private static async Task<bool> TypeAsync(IPage page, string selector, string value)
     {
         var box = page.Locator(selector).First;
-        if (value.Length == 0 || !await box.IsVisibleAsync() || !await box.IsEditableAsync()) return false;
+        if (value.Length == 0) return false;
+        // A box the portal adds after an answer (e.g. the certificate number after Yes).
+        try { await box.WaitForAsync(new() { State = WaitForSelectorState.Visible, Timeout = 5000 }); }
+        catch (TimeoutException) { return false; }
+        if (!await box.IsEditableAsync()) return false;
         if (int.TryParse(await box.GetAttributeAsync("maxlength"), out var max) && max > 0 && value.Length > max) value = value[..max];
         await box.FillAsync(value);
         await box.DispatchEventAsync("change");

@@ -64,6 +64,17 @@ public static class ApplicationEndpoints
         group.MapPost("/{id:guid}/can/register/submit", async (Guid id, CanStepService s, CancellationToken ct) =>
             (await s.SubmitRegistrationAsync(id, ct)).ToHttpResult());
 
+        // The service's own application form on e-Sevai (after the CAN): open (portal lists and
+        // the details e-Sevai already has), change a list, fill, Submit (operator's button).
+        group.MapPost("/{id:guid}/service-form", async (Guid id, HttpContext http, ServiceFormService s, CancellationToken ct) =>
+            (await s.OpenAsync(id, http.User.UserId(), ct)).ToHttpResult());
+        group.MapPost("/{id:guid}/service-form/choose", async (Guid id, PortalFormChoiceRequest r, ServiceFormService s, CancellationToken ct) =>
+            (await s.ChooseAsync(id, r, ct)).ToHttpResult());
+        group.MapPost("/{id:guid}/service-form/fill", async (Guid id, PortalFormFillRequest r, ServiceFormService s, CancellationToken ct) =>
+            (await s.FillAsync(id, r, ct)).ToHttpResult());
+        group.MapPost("/{id:guid}/service-form/submit", async (Guid id, ServiceFormService s, CancellationToken ct) =>
+            (await s.SubmitAsync(id, ct)).ToHttpResult());
+
         // The operator's corrections to what was read from one upload.
         group.MapPut("/{id:guid}/files/{jobDocumentId:guid}/fields", async (
             Guid id, Guid jobDocumentId, CorrectFieldsRequest r, HttpContext http, ApplicationService s, CancellationToken ct) =>

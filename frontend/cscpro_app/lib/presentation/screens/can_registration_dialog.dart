@@ -10,10 +10,17 @@ import '../../infrastructure/repositories.dart';
 /// application (uploads and Check & correct), the lists are e-Sevai's own choices. Then:
 /// Fill e-Sevai and send OTP > type the OTP > "Confirm OTP and Register" (the operator's
 /// go-ahead: the robot confirms the OTP and presses Register).
+///
+/// With [serviceForm] the same dialog shows the service's application form (e.g. REV-101):
+/// details e-Sevai already has are shown read-only; Fill e-Sevai > "Submit on e-Sevai"
+/// (the operator's go-ahead for e-Sevai's Submit).
 class CanRegistrationDialog extends ConsumerStatefulWidget {
-  const CanRegistrationDialog({super.key, required this.applicationId, required this.form});
+  const CanRegistrationDialog(
+      {super.key, required this.applicationId, required this.form, this.serviceForm = false, this.title});
   final String applicationId;
   final PortalForm form;
+  final bool serviceForm;
+  final String? title;
 
   @override
   ConsumerState<CanRegistrationDialog> createState() => _CanRegistrationDialogState();
@@ -66,14 +73,18 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
   Future<void> _choose(PortalFormField f, String value) async {
     setState(() => (_values[f.name] = value, _busyField = f.name));
     await _run(() async {
-      final lists = await _repo.chooseCanOption(widget.applicationId, f.name, value);
+      final lists = widget.serviceForm
+          ? await _repo.chooseServiceFormOption(widget.applicationId, f.name, value)
+          : await _repo.chooseCanOption(widget.applicationId, f.name, value);
       if (!mounted) return;
       setState(() {
         for (final l in lists) {
           _options[l.name] = l.options ?? [];
           final kept = _values[l.name];
           if (kept != null && !(l.options ?? []).any((o) => o.value == kept)) _values.remove(l.name);
-          if (l.value != null && l.value!.isNotEmpty && l.name != f.name && _values[l.name] == null) _values[l.name] = l.value!;
+          // e-Sevai now holds every list as picked (and copied: the father's community and
+          // caste go to the mother's and the requested ones), so take its values.
+          if (l.value != null && l.value!.isNotEmpty && l.name != f.name) _values[l.name] = l.value!;
         }
       });
     });
@@ -86,12 +97,31 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
 
   List<String> get _missing => [
         for (final f in _fields)
-          if (f.required && (_collect()[f.name] ?? '').isEmpty) f.label,
+          if (f.required && !f.readOnly && _shown(f) && (_collect()[f.name] ?? '').isEmpty) f.label,
       ];
 
+  /// A field the portal shows only for a certain choice of another field.
+  bool _shown(PortalFormField f) {
+    final rule = f.shownWhen;
+    if (rule == null || !rule.contains('=')) return true;
+    final field = rule.substring(0, rule.indexOf('='));
+    final text = rule.substring(rule.indexOf('=') + 1).toLowerCase();
+    final picked = _values[field];
+    final option = (_options[field] ?? []).where((o) => o.value == picked).firstOrNull;
+    return option != null && option.text.toLowerCase().startsWith(text);
+  }
+
+  /// CAN: fill and send the OTP. Service form: "Fill and Submit on e-Sevai" — the operator has
+  /// checked the details, so the robot fills the form and presses e-Sevai's Submit.
   Future<void> _fill() => _run(() async {
-        final r = await _repo.fillCanRegistration(widget.applicationId, _collect());
-        if (mounted) setState(() => (_stage = r.stage, _message = r.message));
+        final r = widget.serviceForm
+            ? await _repo.fillServiceForm(widget.applicationId, _collect())
+            : await _repo.fillCanRegistration(widget.applicationId, _collect());
+        if (!mounted) return;
+        setState(() => (_stage = r.stage, _message = r.message));
+        if (!widget.serviceForm || r.stage != 'submit') return;   // could not fill: stay on the details
+        setState(() => _message = 'Filled. Submitting on e-Sevai…');
+        await _afterSubmit(await _repo.submitServiceForm(widget.applicationId));
       });
 
   /// The operator typed the OTP and pressed "Confirm OTP and Register": that is the
@@ -105,7 +135,26 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
         await _afterRegister(await _repo.submitCanRegistration(widget.applicationId));
       });
 
-  Future<void> _register() => _run(() async => _afterRegister(await _repo.submitCanRegistration(widget.applicationId)));
+  Future<void> _register() => _run(() async => widget.serviceForm
+      ? _afterSubmit(await _repo.submitServiceForm(widget.applicationId))
+      : _afterRegister(await _repo.submitCanRegistration(widget.applicationId)));
+
+  /// Service form submitted on e-Sevai: say so and close (next: documents and payment).
+  Future<void> _afterSubmit(PortalForm r) async {
+    if (!mounted) return;
+    setState(() => (_stage = r.stage, _message = r.message));
+    if (r.stage != 'done') return;
+    await showDialog<void>(
+      context: context,
+      builder: (c) => AlertDialog(
+        icon: const Icon(Icons.verified, color: Colors.green, size: 40),
+        title: const Text('Submitted on e-Sevai'),
+        content: Text('${r.message}\n\nNext on e-Sevai: upload the documents, then payment.'),
+        actions: [FilledButton(onPressed: () => Navigator.pop(c), child: const Text('OK'))],
+      ),
+    );
+    if (mounted) Navigator.pop(context, 'submitted');
+  }
 
   /// Registered: say so, close this form and go on (search the CAN and use it).
   /// "Already registered": show e-Sevai's message and offer that CAN. Other errors stay here.
@@ -142,6 +191,13 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
   }
 
   Widget _field(PortalFormField f) {
+    if (f.readOnly) {
+      return TextFormField(
+        initialValue: f.value ?? '',
+        enabled: false,
+        decoration: InputDecoration(labelText: f.label, isDense: true, helperText: 'From the CAN on e-Sevai'),
+      );
+    }
     final editable = _stage == 'edit' && !_busy;
     final empty = f.required && (_collect()[f.name] ?? '').isEmpty;
     final decoration = InputDecoration(
@@ -163,6 +219,19 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
           ),
           items: [for (final o in options) DropdownMenuItem(value: o.value, child: Text(o.text, overflow: TextOverflow.ellipsis))],
           onChanged: editable ? (v) => v == null ? null : _choose(f, v) : null,
+        );
+      case 'radio':
+        final options = _options[f.name] ?? [];
+        return InputDecorator(
+          decoration: decoration,
+          child: Wrap(spacing: 8, children: [
+            for (final o in options)
+              ChoiceChip(
+                label: Text(o.text),
+                selected: _values[f.name] == o.value,
+                onSelected: editable ? (_) => _choose(f, o.value) : null,
+              ),
+          ]),
         );
       case 'date':
         final v = _values[f.name];
@@ -202,7 +271,7 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
         height: size.height * 0.9,
         child: Column(children: [
           ListTile(
-            title: const Text('Register a new CAN on e-Sevai'),
+            title: Text(widget.title ?? 'Register a new CAN on e-Sevai'),
             subtitle: const Text('Check every detail. Lists are e-Sevai\'s own choices.'),
             trailing: IconButton(
               icon: const Icon(Icons.close),
@@ -218,7 +287,9 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
                 return SingleChildScrollView(
                   padding: const EdgeInsets.all(16),
                   child: Wrap(spacing: 16, runSpacing: 12, children: [
-                    for (final f in _fields) SizedBox(width: f.kind == 'check' ? box.maxWidth - 32 : width, child: _field(f)),
+                    for (final f in _fields)
+                      if (_shown(f))
+                        SizedBox(width: f.kind == 'check' || f.kind == 'radio' ? box.maxWidth - 32 : width, child: _field(f)),
                   ]),
                 );
               },
@@ -247,7 +318,7 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
                   FilledButton.icon(
                     onPressed: _busy || missing.isNotEmpty ? null : _fill,
                     icon: const Icon(Icons.send_to_mobile),
-                    label: const Text('Fill e-Sevai and send OTP'),
+                    label: Text(widget.serviceForm ? 'Fill and Submit on e-Sevai' : 'Fill e-Sevai and send OTP'),
                   ),
                 ],
                 if (_stage == 'otp') ...[
@@ -267,6 +338,16 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
                   FilledButton(
                     onPressed: _busy || _otp.text.trim().isEmpty ? null : _confirmOtp,
                     child: const Text('Confirm OTP and Register'),
+                  ),
+                ],
+                if (_stage == 'submit') ...[
+                  TextButton(onPressed: _busy ? null : () => setState(() => _stage = 'edit'), child: const Text('Change details')),
+                  const SizedBox(width: 8),
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(backgroundColor: Colors.green.shade700),
+                    onPressed: _busy ? null : _register,
+                    icon: const Icon(Icons.send),
+                    label: const Text('Submit again'),
                   ),
                 ],
                 if (_stage == 'register')

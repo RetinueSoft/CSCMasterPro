@@ -20,6 +20,9 @@ public class Job
     /// The CAN registration details the operator checked in the app (field name -> value;
     /// never the Aadhaar number), so the form opens with them again.
     public string? CanFormJson { get; set; }
+    /// The service application form details the operator checked (e.g. REV-101's communities
+    /// and castes; field name -> portal value), so the form opens with them again.
+    public string? ServiceFormJson { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
     public List<JobStatusChange> History { get; set; } = [];

@@ -111,6 +111,7 @@ public sealed partial class PortalRobotService
             {
                 await next.ClickAsync();
                 await SettleAsync(page);
+                await RecordFormAsync(page, FormFileName(page.Url));   // the service's application form
             }
             _canResult = null;
             return OperationResult<RobotStatus>.Success(Set(portalKey, RobotState.LoggedIn,
@@ -208,6 +209,7 @@ public sealed partial class PortalRobotService
 
             await page.Locator(PortalFormMaps.CanSelectProceed).First.ClickAsync();
             await SettleAsync(page);
+            await RecordFormAsync(page, FormFileName(page.Url));   // the service's application form
             if (_lastDialog is { Length: > 0 } alert)
                 return OperationResult<RobotStatus>.Invalid(alert);
             _canResult = null;
@@ -268,6 +270,30 @@ public sealed partial class PortalRobotService
 
     /// Writes the form's fields (label, id, name, type, required, dropdown options; never the
     /// values typed) to {data}/{file}, so a field map can be recorded from the live form.
+    /// Records the form on the robot's current page (any service form) to {data}/form-{page}.txt.
+    public async Task<OperationResult<string>> RecordCurrentFormAsync(string portalKey)
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            if (Page is not { IsClosed: false } page) return OperationResult<string>.Conflict("The robot browser is not open.");
+            var file = FormFileName(page.Url);
+            await RecordFormAsync(page, file);
+            return OperationResult<string>.Success(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(options.ProfileDir))!, file));
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// "…/tnweb/rev/community.xhtml?sPar=…" -> "form-community.txt".
+    private static string FormFileName(string url)
+    {
+        var name = Uri.TryCreate(url, UriKind.Absolute, out var u) ? Path.GetFileNameWithoutExtension(u.AbsolutePath) : "page";
+        return $"form-{(name.Length > 0 ? name : "page")}.txt";
+    }
+
     private async Task RecordFormAsync(IPage page, string file)
     {
         try

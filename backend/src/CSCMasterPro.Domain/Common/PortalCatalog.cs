@@ -128,17 +128,28 @@ public enum FormFieldKind
     Select,       // dropdown: the portal's options; the app shows them, the robot picks by value
     Date,         // date picker: yyyy-MM-dd in the app, dd/MM/yyyy on the portal
     Check,        // tick box ("true" = ticked)
+    Radio,        // choice buttons (Yes / No …); Selector finds all the buttons of the group
 }
 
 /// How a value is guessed from the application before the operator checks it.
-public enum FormGuess { None, Closest, Gender, Appellation, Relationship }
+public enum FormGuess { None, Closest, Gender, Appellation, Relationship, YesNo }
 
 /// One form field: its name (shared by app and robot), label, where it is (recorded
 /// selector), what fills it (profile keys, the first with a value) and how the value is
 /// matched to a dropdown option.
 public record FormField(
     string Name, string Label, string Selector, FormFieldKind Kind, string[] Keys,
-    bool Required = false, FormGuess Guess = FormGuess.None);
+    bool Required = false, FormGuess Guess = FormGuess.None, bool ReadOnly = false, string[]? CopyTo = null,
+    string? ShownWhen = null);
+// ReadOnly: shown in the app for checking (the portal fills it, e.g. from the CAN); never typed.
+// CopyTo: when the operator picks this list, the same choice goes to these lists too (e.g.
+// the father's community to the mother's and the requested one); picking those changes only them.
+// ShownWhen: "field=value" — the portal shows this field only then (e.g. the certificate
+// number when "family member has a certificate" is Yes).
+
+/// A recorded portal form: how to tell it is open (Marker), its fields in order, and the
+/// button the robot presses only when the operator presses the matching button in the app.
+public record PortalFormMap(string Key, string Title, string Marker, IReadOnlyList<FormField> Fields, string? SubmitButton = null);
 
 /// Recorded form maps. The robot presses a portal's final button only when the operator
 /// presses the matching button in the app.
@@ -206,4 +217,48 @@ public static class PortalFormMaps
 
     /// Field messages on RichFaces pages.
     public const string PortalErrorMessages = ".rf-msg-det";
+
+    /// REV-101 Community Certificate: tnedistrict community_certificate.xhtml, RECORDED from
+    /// the live form on 2026-12-05. The applicant's details come from the CAN and are locked
+    /// (shown for checking); the operator gives the communities and castes. Each caste list
+    /// loads after its community is picked.
+    public static readonly PortalFormMap TnCommunityCertificate = new("tn.REV-101", "Community Certificate (REV-101)",
+        "[id='community:fcommunityid']",
+        [
+            new("appName", "Applicant Name", "[id='community:appNameId']", FormFieldKind.Text, [], ReadOnly: true),
+            new("appNameTa", "விண்ணப்பதாரர் பெயர்", "[id='community:appNameTmId']", FormFieldKind.Text, [], ReadOnly: true),
+            new("aadhaar", "Aadhaar No.", "[id='community:applAdharNo']", FormFieldKind.Text, [], ReadOnly: true),
+            new("dob", "Date of Birth", "[id='community:dateobInputDate']", FormFieldKind.Text, [], ReadOnly: true),
+            new("gender", "Gender", "[id='community:genderId']", FormFieldKind.Select, [], ReadOnly: true),
+            new("relation", "Relationship", "[id='community:relationshipId']", FormFieldKind.Select, [], ReadOnly: true),
+            new("fatherName", "Father / Husband / Guardian / Mother Name", "[id='community:fatherId']", FormFieldKind.Text, [], ReadOnly: true),
+            new("district", "District", "[id='community:cDistrictId']", FormFieldKind.Select, [], ReadOnly: true),
+            new("taluk", "Taluk", "[id='community:cTalukId']", FormFieldKind.Select, [], ReadOnly: true),
+            new("village", "Revenue Village", "[id='community:cRvId']", FormFieldKind.Select, [], ReadOnly: true),
+            new("mobile", "Mobile Number", "[id='community:mobileId']", FormFieldKind.Text, [], ReadOnly: true),
+            new("fatherCommunity", "Father's Community", "[id='community:fcommunityid']", FormFieldKind.Select,
+                [CanonicalKeys.Community], true, FormGuess.Closest, CopyTo: ["motherCommunity", "requestedCommunity"]),
+            new("fatherCaste", "Father's Caste", "[id='community:fcastid']", FormFieldKind.Select, [CanonicalKeys.Caste], true, FormGuess.Closest,
+                CopyTo: ["motherCaste", "requestedCaste"]),
+            new("motherCommunity", "Mother's Community", "[id='community:mcommunityid']", FormFieldKind.Select,
+                [CanonicalKeys.Community], true, FormGuess.Closest),
+            new("motherCaste", "Mother's Caste", "[id='community:mcastid']", FormFieldKind.Select, [CanonicalKeys.Caste], true, FormGuess.Closest),
+            new("requestedCommunity", "Requested Community", "[id='community:reqcommunityid']", FormFieldKind.Select,
+                [CanonicalKeys.Community], true, FormGuess.Closest),
+            new("requestedCaste", "Requested Caste", "[id='community:reqcateid']", FormFieldKind.Select, [CanonicalKeys.Caste], true, FormGuess.Closest),
+            // Shown after the requested caste (recorded 2026-12-06): Yes = 1, No = 2. From the
+            // application's answer "Does a parent or brother/sister already have a community certificate?".
+            new("familyHasCertificate", "Does a family member have a permanent online certificate from the Revenue Authority?",
+                "input[name='community:prmntCert_id']", FormFieldKind.Radio, ["answer.parent_has_certificate"], true, FormGuess.YesNo),
+            // Appears on e-Sevai after Yes (recorded 2026-12-06).
+            new("certificateNo", "Community Certificate No.", "[id='community:commCertNo']", FormFieldKind.Text,
+                [CanonicalKeys.CommunityCertificateNo], true, ShownWhen: "familyHasCertificate=Yes"),
+        ],
+        "[id='community:submit']");
+
+    /// Service application forms by service code (the robot fills the one for the open service).
+    public static readonly IReadOnlyDictionary<string, PortalFormMap> ServiceForms = new Dictionary<string, PortalFormMap>
+    {
+        ["REV-101"] = TnCommunityCertificate,
+    };
 }

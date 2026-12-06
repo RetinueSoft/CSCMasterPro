@@ -449,6 +449,117 @@ public class PortalRobotTests : IAsyncLifetime
         Assert.Equal(2, found.Rows.Count);
     }
 
+    // Shaped like the recorded community_certificate.xhtml (REV-101): the applicant's details
+    // are locked (from the CAN); each caste list loads after its community is picked; the
+    // requested community loads after the mother's caste; Submit goes to the documents page.
+    private const string CommunityPage = """
+        <html><head><title>Community Certificate</title></head><body><h1>Community Certificate</h1>
+        <input id="community:appNameId" value="Ravi Kumar" disabled />
+        <input id="community:dateobInputDate" value="15/08/1992" disabled readonly />
+        <select id="community:genderId" disabled><option>S E L E C T</option><option selected>Male</option></select>
+        <input id="community:mobileId" value="9876543210" disabled />
+        <select id="community:fcommunityid" onchange="castes('community:fcastid', this.value)">
+          <option value="">S E L E C T</option><option value="1">BC</option><option value="4">MBC</option><option value="6">SC</option></select>
+        <select id="community:fcastid"><option value="">S E L E C T</option></select>
+        <select id="community:mcommunityid" onchange="castes('community:mcastid', this.value)">
+          <option value="">S E L E C T</option><option value="1">BC</option><option value="4">MBC</option><option value="6">SC</option></select>
+        <select id="community:mcastid" onchange="later('community:reqcommunityid', [['4','MBC'],['1','BC']])"><option value="">S E L E C T</option></select>
+        <select id="community:reqcommunityid" onchange="castes('community:reqcateid', this.value)"><option value="">S E L E C T</option></select>
+        <select id="community:reqcateid" onchange="question()"><option value="">S E L E C T</option></select>
+        <div id="question"></div><div id="certBox"></div>
+        <span id="errors"></span>
+        <input type="submit" id="community:submit" value="Submit" onclick="send(); return false;" />
+        <script>
+          function later(id, items) {
+            setTimeout(function () {
+              document.getElementById(id).innerHTML = '<option value="">S E L E C T</option>' +
+                items.map(function (i) { return '<option value="' + i[0] + '">' + i[1] + '</option>'; }).join('');
+            }, 700);
+          }
+          function castes(id, community) {
+            later(id, community === '4' ? [['41','Vanniyar'],['42','Kallar']] : [['11','Agamudayar'],['12','Yadavar']]);
+          }
+          // After the requested caste: "family member has a certificate?" Yes (1) / No (2);
+          // Yes adds the certificate number box.
+          function question() {
+            setTimeout(function () {
+              document.getElementById('question').innerHTML =
+                '<input type="radio" id="community:prmntCert_id:0" name="community:prmntCert_id" value="1" onclick="cert(true)" /><label for="community:prmntCert_id:0">Yes</label>' +
+                '<input type="radio" id="community:prmntCert_id:1" name="community:prmntCert_id" value="2" onclick="cert(false)" /><label for="community:prmntCert_id:1">No</label>';
+            }, 500);
+          }
+          function cert(yes) {
+            setTimeout(function () {
+              document.getElementById('certBox').innerHTML = yes ? '<input id="community:commCertNo" maxlength="25" />' : '';
+            }, 600);
+          }
+          function send() {
+            if (document.getElementById('community:prmntCert_id:0') && document.getElementById('community:prmntCert_id:0').checked
+                && !document.getElementById('community:commCertNo').value) {
+              document.getElementById('errors').innerHTML = '<span class="rf-msg-det">Enter Community Certificate No</span>'; return;
+            }
+            if (!document.getElementById('community:reqcateid').value) {
+              document.getElementById('errors').innerHTML = '<span class="rf-msg-det">Select Requested Caste</span>'; return;
+            }
+            location.href = 'upload.html';
+          }
+        </script></body></html>
+        """;
+
+    [Fact]
+    public async Task Rev101_form_is_read_with_the_can_details_filled_and_submitted_on_the_operators_word()
+    {
+        File.WriteAllText(Path.Combine(_dir, "community.html"), CommunityPage);
+        File.WriteAllText(Path.Combine(_dir, "upload.html"), "<html><head><title>Upload</title></head><body><h1>Upload Documents</h1><input type='file' id='upload:doc1' /></body></html>");
+        await _robot.RunLoginAsync("tn.esevai", LocalMap(), Creds, default);
+        await _robot.SubmitCaptchaAsync("tn.esevai", "GOOD", default);
+        await _robot.OpenServiceAsync("tn.esevai", "REV-103", "Income Certificate", default);
+        await _robot.Page!.GotoAsync(new Uri(Path.Combine(_dir, "community.html")).AbsoluteUri);   // after the CAN step
+        var map = PortalFormMaps.TnCommunityCertificate;
+
+        // 1. Read: locked details as e-Sevai shows them; communities and castes guessed.
+        Assert.True(await _robot.IsFormOpenAsync(map));
+        var form = (await _robot.OpenServiceFormAsync(map,
+            new Dictionary<string, string> { ["community"] = "M.B.C", ["caste"] = "Vanniyar", ["answer.parent_has_certificate"] = "yes" }, null, default)).Value!;
+        var f = form.Fields.ToDictionary(x => x.Name);
+        Assert.Equal(("Ravi Kumar", "15/08/1992", "Male"), (f["appName"].Value, f["dob"].Value, f["gender"].Value));
+        Assert.True(f["appName"].ReadOnly);
+        Assert.Equal(("4", "41"), (f["fatherCommunity"].Value, f["fatherCaste"].Value));     // MBC > Vanniyar (loaded after)
+        Assert.Equal(("4", "41", "4", "41"), (f["motherCommunity"].Value, f["motherCaste"].Value, f["requestedCommunity"].Value, f["requestedCaste"].Value));
+        Assert.Equal("1", f["familyHasCertificate"].Value);                                  // Yes, from the application's answer
+        Assert.Equal(["Yes", "No"], f["familyHasCertificate"].Options!.Select(o => o.Text));
+        Assert.Equal("familyHasCertificate=Yes", f["certificateNo"].ShownWhen);
+
+        // 2. The father's community and caste are copied to the mother's and the requested ones.
+        var copied = (await _robot.ChooseServiceFormOptionAsync(map, "fatherCommunity", "1", default)).Value!.ToDictionary(x => x.Name);
+        Assert.Equal(("1", "1"), (copied["motherCommunity"].Value, copied["requestedCommunity"].Value));   // BC everywhere
+        copied = (await _robot.ChooseServiceFormOptionAsync(map, "fatherCaste", "12", default)).Value!.ToDictionary(x => x.Name);
+        Assert.Equal(("12", "1", "12"), (copied["motherCaste"].Value, copied["requestedCommunity"].Value, copied["requestedCaste"].Value));   // Yadavar
+        // Changing the mother's community changes only hers (and her caste list).
+        var lists = (await _robot.ChooseServiceFormOptionAsync(map, "motherCommunity", "4", default)).Value!.ToDictionary(x => x.Name);
+        Assert.Equal(["Vanniyar", "Kallar"], lists["motherCaste"].Options!.Select(o => o.Text));
+        Assert.Equal(("1", "12", "1"), (lists["fatherCommunity"].Value, lists["fatherCaste"].Value, lists["requestedCommunity"].Value));
+
+        // 3. Fill: nothing submitted yet.
+        var values = new Dictionary<string, string>
+        {
+            ["fatherCommunity"] = "4", ["fatherCaste"] = "41", ["motherCommunity"] = "1", ["motherCaste"] = "12",
+            ["requestedCommunity"] = "4", ["requestedCaste"] = "41",
+            ["familyHasCertificate"] = "1", ["certificateNo"] = "CC-2019-12345",
+        };
+        var filled = (await _robot.FillServiceFormAsync(map, values, default)).Value!;
+        Assert.Equal("submit", filled.Stage);
+        Assert.Contains("community.html", _robot.Page!.Url);
+        Assert.Equal("12", await _robot.Page.InputValueAsync("[id='community:mcastid']"));
+        Assert.Equal("CC-2019-12345", await _robot.Page.InputValueAsync("[id='community:commCertNo']"));   // box shown after Yes
+
+        // 4. The operator pressed "Submit on e-Sevai": e-Sevai moves on to the documents page.
+        var done = (await _robot.SubmitServiceFormAsync(map, default)).Value!;
+        Assert.Equal("done", done.Stage);
+        Assert.Contains("Upload Documents", done.Message);
+        Assert.True(File.Exists(Path.Combine(_dir, "form-upload.txt")));          // recorded for the next step
+    }
+
     [Fact]
     public async Task Can_search_shows_every_can_masks_aadhaar_and_selects_the_picked_row()
     {

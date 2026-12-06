@@ -71,7 +71,8 @@ public class ApplicationService(
             await ShowAadhaarAsync(aadhaarDocs.FirstOrDefault(d => d.DocumentNumberEncrypted is not null)?.DocumentNumberEncrypted,
                 aadhaarDocs.Select(d => d.DocumentNumberMasked).FirstOrDefault(m => m is not null), ct),
             aadhaarDocs.Any(d => d.DocumentNumberEncrypted is not null), job.CanNumber,
-            job.Documents.Count > 0 || Directory.Exists(folder.PathFor(job)) ? folder.PathFor(job) : null));
+            job.Documents.Count > 0 || Directory.Exists(folder.PathFor(job)) ? folder.PathFor(job) : null,
+            service is not null && PortalFormMaps.ServiceForms.ContainsKey(service.Code)));
     }
 
     /// Uploads (or replaces) the file in one slot. Photos, signatures and PDFs are stored
@@ -395,6 +396,8 @@ public class ApplicationService(
         var values = new Dictionary<string, string>();
         foreach (var f in fields.Where(f => f.Source == FieldSource.Operator).Concat(fields))
             if (!string.IsNullOrWhiteSpace(f.Value)) values.TryAdd(f.Key, f.Value);
+        // The answers to the service's questions, as "answer.<question key>".
+        foreach (var (key, answer) in Answers(job)) values[$"answer.{key}"] = answer;
 
         var aadhaar = (await AadhaarDocumentsAsync(job, ct)).FirstOrDefault(d => d.DocumentNumberEncrypted is not null);
         if (aadhaar is not null)
@@ -442,6 +445,20 @@ public class ApplicationService(
         job.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
     }
+
+    public async Task SaveServiceFormAsync(Guid id, IReadOnlyDictionary<string, string> values, CancellationToken ct)
+    {
+        var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == id, ct);
+        if (job is null) return;
+        job.ServiceFormJson = JsonSerializer.Serialize(values, Json);
+        job.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task<Dictionary<string, string>?> ServiceFormValuesAsync(Guid id, CancellationToken ct) =>
+        await db.Jobs.Where(j => j.Id == id).Select(j => j.ServiceFormJson).FirstOrDefaultAsync(ct) is { } json
+            ? JsonSerializer.Deserialize<Dictionary<string, string>>(json, Json)
+            : null;
 
     public async Task<Dictionary<string, string>?> CanFormValuesAsync(Guid id, CancellationToken ct) =>
         await db.Jobs.Where(j => j.Id == id).Select(j => j.CanFormJson).FirstOrDefaultAsync(ct) is { } json

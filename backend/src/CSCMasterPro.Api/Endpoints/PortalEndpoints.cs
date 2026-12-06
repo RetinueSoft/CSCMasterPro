@@ -66,6 +66,11 @@ public static class PortalEndpoints
             (await robot.RecordClickAsync(portalKey, r.Selector)).ToHttpResult())
             .RequireAuthorization(p => p.RequireRole("Admin"));
 
+        // Record the fields of the form on the robot's current page (for new field maps).
+        group.MapPost("/{portalKey}/record/form", async (string portalKey, PortalRobotService robot) =>
+            (await robot.RecordCurrentFormAsync(portalKey)).ToHttpResult())
+            .RequireAuthorization(p => p.RequireRole("Admin"));
+
         group.MapPost("/{portalKey}/record/type", async (string portalKey, RecordTypeRequest r, PortalRobotService robot) =>
             (await robot.RecordTypeAsync(portalKey, r.Selector, r.Text)).ToHttpResult())
             .RequireAuthorization(p => p.RequireRole("Admin"));

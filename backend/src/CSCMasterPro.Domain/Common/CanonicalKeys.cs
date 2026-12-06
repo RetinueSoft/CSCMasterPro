@@ -61,6 +61,8 @@ public static class CanonicalKeys
     public const string Caste = "caste";
     public const string Religion = "religion";
     public const string AnnualIncome = "annual_income";
+    /// A family member's existing (permanent, online) community certificate number.
+    public const string CommunityCertificateNo = "community.certificate_no";
 
     /// Never stored as a field: the full Aadhaar number only travels in a save request
     /// (typed by the operator) and is kept encrypted on the customer.
@@ -120,6 +122,7 @@ public static class CanonicalKeys
         new(Caste, "Caste", "Certificates"),
         new(Religion, "Religion", "Certificates"),
         new(AnnualIncome, "Annual income", "Certificates"),
+        new(CommunityCertificateNo, "Family member's community certificate no.", "Certificates"),
     ];
 
     public static bool IsKnown(string key) => All.Any(k => k.Key == key);

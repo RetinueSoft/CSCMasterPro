@@ -59,6 +59,7 @@ builder.Services.AddScoped<ServiceAvailabilityService>();
 builder.Services.AddScoped<AadhaarDisplay>();
 builder.Services.AddScoped<ApplicationService>();
 builder.Services.AddScoped<CanStepService>();
+builder.Services.AddScoped<ServiceFormService>();
 
 // Shop Agent: a tray program on the shop PC that connects out to /hubs/agent. It keeps the
 // application images on the shop PC and reads them there; only paths and details come here.

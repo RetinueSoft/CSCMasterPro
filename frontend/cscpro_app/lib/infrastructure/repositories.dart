@@ -224,6 +224,25 @@ class ApplicationRepository {
   Future<PortalForm> confirmCanOtp(String id, String otp) => _api.call(
       (d) => d.post('/api/applications/$id/can/register/otp', data: {'otp': otp}), (data) => PortalForm.fromJson(data));
 
+  /// The service's application form on e-Sevai (after the CAN): its fields and lists.
+  Future<PortalForm> openServiceForm(String id) => _api.call(
+      (d) => d.post('/api/applications/$id/service-form', options: Options(receiveTimeout: const Duration(minutes: 3))),
+      (data) => PortalForm.fromJson(data));
+
+  Future<List<PortalFormField>> chooseServiceFormOption(String id, String field, String value) => _api.call(
+      (d) => d.post('/api/applications/$id/service-form/choose', data: {'field': field, 'value': value}),
+      (data) => [for (final f in data) PortalFormField.fromJson(f)]);
+
+  Future<PortalForm> fillServiceForm(String id, Map<String, String> values) => _api.call(
+      (d) => d.post('/api/applications/$id/service-form/fill',
+          data: {'values': values}, options: Options(receiveTimeout: const Duration(minutes: 3))),
+      (data) => PortalForm.fromJson(data));
+
+  /// The operator pressed "Submit on e-Sevai".
+  Future<PortalForm> submitServiceForm(String id) => _api.call(
+      (d) => d.post('/api/applications/$id/service-form/submit', options: Options(receiveTimeout: const Duration(minutes: 2))),
+      (data) => PortalForm.fromJson(data));
+
   /// The operator pressed "Register on e-Sevai".
   Future<PortalForm> submitCanRegistration(String id) => _api.call(
       (d) => d.post('/api/applications/$id/can/register/submit'), (data) => PortalForm.fromJson(data));
@@ -257,6 +276,10 @@ class PortalRepository {
       _api.call((d) => d.post('/api/portals/$portalKey/captcha/new'), (data) => RobotStatus.fromJson(data));
 
   /// A picture of what the hidden browser shows now.
+  /// Records the fields of the form on the robot's page (admin); returns the file it wrote.
+  Future<String> recordForm(String portalKey) =>
+      _api.call((d) => d.post('/api/portals/$portalKey/record/form'), (data) => data as String);
+
   Future<Uint8List> screen(String portalKey) => _api.call(
       (d) => d.get('/api/portals/$portalKey/screen', options: Options(responseType: ResponseType.bytes)),
       (data) => Uint8List.fromList(data as List<int>));

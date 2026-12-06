@@ -15,7 +15,9 @@ Sibling repos follow the same patterns: `../IDManageraNew` (Clean Architecture,
   types them in. The robot presses a final button only when the operator presses the
   matching button in the app, never on its own (decided 2026-12-05). For CAN
   registration that button is "Confirm OTP and Register": the operator has checked the
-  details, typed the citizen's OTP and pressed it. Pay stays with the operator.
+  details, typed the citizen's OTP and pressed it. For a service's application form (e.g.
+  REV-101) it is "Fill and Submit on e-Sevai", pressed after checking the form in the app.
+  Pay stays with the operator.
 - ID images and Aadhaar data stay on the shop PC: no cloud OCR or upload.
 - Store Aadhaar numbers masked; the full number only in the encrypted column, with
   each use logged.
