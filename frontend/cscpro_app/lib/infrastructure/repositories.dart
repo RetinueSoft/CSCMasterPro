@@ -255,6 +255,12 @@ class ApplicationRepository {
           queryParameters: {'ids': uploadIds.join(','), 'doc': ?doc, 'crop': ?crop, if (raw) 'raw': true}, options: Options(responseType: ResponseType.bytes)),
       (data) => Uint8List.fromList(data as List<int>));
 
+  /// e-Sevai's self-declaration form (the robot presses its download link), to print and sign.
+  Future<Uint8List> selfDeclarationForm(String id) => _api.call(
+      (d) => d.get('/api/applications/$id/portal-documents/self-declaration',
+          options: Options(responseType: ResponseType.bytes, receiveTimeout: const Duration(minutes: 1))),
+      (data) => Uint8List.fromList(data as List<int>));
+
   /// Uploads the documents to e-Sevai (each takes a while); [goToPayment] then opens e-Sevai's payment page.
   Future<PortalDocuments> uploadPortalDocuments(String id, List<PortalDocumentRow> rows, Map<String, String> numbers,
           {bool goToPayment = false, Map<String, String> crops = const {}}) => _api.call(

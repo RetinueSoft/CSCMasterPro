@@ -143,6 +143,22 @@ public class PortalDocumentService(
             : plan;
     }
 
+    /// e-Sevai's self-declaration form, for the operator to print and have signed; the signed
+    /// copy is then uploaded like any document.
+    public async Task<OperationResult<(byte[] Content, string ContentType)>> SelfDeclarationAsync(
+        Guid applicationId, Guid userId, CancellationToken ct)
+    {
+        var got = await robot.DownloadSelfDeclarationAsync(ct);
+        if (got.Status != ResultStatus.Success) return new() { Status = got.Status, Error = got.Error };
+        db.Audit(userId, "portal.self_declaration_downloaded", note: $"application {applicationId}");
+        await db.SaveChangesAsync(ct);
+        var (content, name) = got.Value;
+        var type = content is [0x25, 0x50, 0x44, 0x46, ..] || name.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase)
+            ? "application/pdf"
+            : content is [0xFF, 0xD8, ..] ? "image/jpeg" : "application/octet-stream";
+        return OperationResult<(byte[], string)>.Success((content, type));
+    }
+
     /// The file exactly as it would go to e-Sevai (joined, made small, a photo cropped to 35 x 45),
     /// for the operator to check. raw: the picture as it is (a photo's whole picture, to place its frame).
     public async Task<OperationResult<(byte[] Content, string ContentType)>> PreviewAsync(

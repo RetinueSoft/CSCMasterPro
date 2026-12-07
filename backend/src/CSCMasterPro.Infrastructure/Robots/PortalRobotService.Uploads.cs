@@ -148,6 +148,55 @@ public sealed partial class PortalRobotService
         }
     }
 
+    /// Presses e-Sevai's "download self declaration" link on the upload page and returns the form
+    /// (the browser's download, or the PDF it opens in a new tab) for the operator to print and sign.
+    public async Task<OperationResult<(byte[] Content, string FileName)>> DownloadSelfDeclarationAsync(CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (await PageWithAsync(PortalUploadMaps.Marker) is not { } page)
+                return OperationResult<(byte[], string)>.Conflict("The e-Sevai document upload page is not open.");
+            var link = page.Locator(PortalUploadMaps.SelfDeclarationLink).First;
+            if (!await link.IsVisibleAsync())
+                return OperationResult<(byte[], string)>.Invalid("e-Sevai shows no self-declaration download link on this page.");
+
+            var known = (_context?.Pages ?? []).ToHashSet();
+            try
+            {
+                var download = await page.RunAndWaitForDownloadAsync(async () => await link.ClickAsync(), new() { Timeout = 15000 });
+                var tmp = Path.Combine(Path.GetTempPath(), $"selfdecl-{Guid.NewGuid():N}");
+                await download.SaveAsAsync(tmp);
+                try { return OperationResult<(byte[], string)>.Success((await File.ReadAllBytesAsync(tmp, ct), download.SuggestedFilename)); }
+                finally { File.Delete(tmp); }
+            }
+            catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
+            {
+                logger.LogInformation("Self declaration gave no download: {Message}", ex.Message.Split((char)10)[0]);
+            }
+            // No download: the form may have opened in a new tab; fetch it from there.
+            foreach (var tab in (_context?.Pages ?? []).Where(p => !known.Contains(p)))
+            {
+                var url = tab.Url;
+                if (!url.StartsWith("http", StringComparison.OrdinalIgnoreCase)) continue;
+                var response = await _context!.APIRequest.GetAsync(url);
+                var body = await response.BodyAsync();
+                await tab.CloseAsync();
+                if (response.Ok && body.Length > 0)
+                    return OperationResult<(byte[], string)>.Success((body, Path.GetFileName(new Uri(url).AbsolutePath) is { Length: > 0 } n ? n : "self-declaration.pdf"));
+            }
+            return OperationResult<(byte[], string)>.Invalid("e-Sevai did not give the self-declaration form. Look at the e-Sevai window.");
+        }
+        catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
+        {
+            return OperationResult<(byte[], string)>.Invalid($"Could not download the self declaration: {ex.Message.Split('\n')[0]}");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     /// Presses e-Sevai's proceed-to-payment button on the upload page. The operator has pressed
     /// the matching button in the app; the payment itself is done by the operator.
     public async Task<OperationResult<string>> ProceedToPaymentAsync(CancellationToken ct)

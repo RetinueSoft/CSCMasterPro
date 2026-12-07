@@ -975,6 +975,26 @@ class _PortalDocumentsCardState extends ConsumerState<_PortalDocumentsCard> {
     if (mounted) _check();
   }
 
+  /// The robot presses e-Sevai's self-declaration download; the form opens here to print and sign.
+  /// The signed copy is then uploaded with "Upload" on the self-declaration line.
+  Future<void> _downloadDeclaration() async {
+    setState(() => (_working = true, _message = 'Getting the self-declaration form from e-Sevai…'));
+    try {
+      final bytes = await ref.read(applicationRepositoryProvider).selfDeclarationForm(widget.application.id);
+      if (!mounted) return;
+      setState(() => _message = 'Self-declaration form opened: print it, have the applicant sign it, scan it and upload it here.');
+      if (_isPdf(bytes)) {
+        openPdf(bytes);
+      } else {
+        _enlarge('Self declaration', bytes);
+      }
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _message = e.message);
+    } finally {
+      if (mounted) setState(() => _working = false);
+    }
+  }
+
   void _check() {
     _previews.clear();
     _previewProblems.clear();
@@ -1128,6 +1148,14 @@ class _PortalDocumentsCardState extends ConsumerState<_PortalDocumentsCard> {
                       Text(r.uploaded ? 'On e-Sevai' : (r.fileNames ?? r.problem ?? ''), style: const TextStyle(fontSize: 12)),
                     ]),
                   ),
+                  if (!r.uploaded && r.slot == 'self_declaration') ...[
+                    OutlinedButton.icon(
+                      onPressed: _working ? null : _downloadDeclaration,
+                      icon: const Icon(Icons.download, size: 18),
+                      label: const Text('Download form'),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   if (!r.uploaded && r.uploadIds.isEmpty && r.slot != null)
                     FilledButton.tonalIcon(
                       onPressed: _working ? null : () => _uploadMissing(r),
@@ -1173,6 +1201,14 @@ class _PortalDocumentsCardState extends ConsumerState<_PortalDocumentsCard> {
                     child: Text('${s.name}${s.upload != null ? ' - ${s.upload!.fileName}' : ' - not uploaded yet'}',
                         style: const TextStyle(fontSize: 13)),
                   ),
+                  if (s.documentKey == 'self_declaration') ...[
+                    OutlinedButton.icon(
+                      onPressed: _working ? null : _downloadDeclaration,
+                      icon: const Icon(Icons.download, size: 18),
+                      label: const Text('Download form'),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   OutlinedButton.icon(
                     onPressed: _working
                         ? null

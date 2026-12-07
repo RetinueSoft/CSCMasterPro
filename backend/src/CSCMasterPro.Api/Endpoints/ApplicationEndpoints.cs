@@ -89,6 +89,13 @@ public static class ApplicationEndpoints
                 ? Results.File(result.Value.Content, result.Value.ContentType)
                 : result.ToHttpResult();
         });
+        group.MapGet("/{id:guid}/portal-documents/self-declaration", async (Guid id, HttpContext http, PortalDocumentService s, CancellationToken ct) =>
+        {
+            var result = await s.SelfDeclarationAsync(id, http.User.UserId(), ct);
+            return result.Status == ResultStatus.Success
+                ? Results.File(result.Value.Content, result.Value.ContentType)
+                : result.ToHttpResult();
+        });
         group.MapPost("/{id:guid}/portal-documents/upload", async (Guid id, PortalUploadRequest r, HttpContext http, PortalDocumentService s, CancellationToken ct) =>
             (await s.UploadAsync(id, r, http.User.UserId(), ct)).ToHttpResult());
 
