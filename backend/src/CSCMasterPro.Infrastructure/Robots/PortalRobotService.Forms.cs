@@ -529,7 +529,10 @@ public sealed partial class PortalRobotService
                 return OperationResult<PortalFormDto>.Conflict("The form is not open on e-Sevai.");
             var url = page.Url;
             _lastDialog = null;
-            await page.Locator(map.SubmitButton).First.ClickAsync();
+            var submit = page.Locator(map.SubmitButton).First;
+            // A saved application opened with View may show the button differently: by its label.
+            if (!await submit.IsVisibleAsync()) submit = page.Locator(@"role=button[name=/^\s*submit\s*$/i]").First;
+            await submit.ClickAsync();
             logger.LogInformation("Submit pressed on {Form}", map.Key);
             await SettleAsync(page);
 

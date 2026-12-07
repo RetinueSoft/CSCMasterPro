@@ -436,6 +436,23 @@ public class ApplicationService(
         return OperationResult<string>.Success(number);
     }
 
+    /// The file of one upload, wherever it is kept: the encrypted copy on the server, the
+    /// Shop Agent's folder on this PC, or the application's plain folder. For the portal upload.
+    public async Task<(byte[] Content, string FileName)?> FileForPortalAsync(Guid id, Guid jobDocumentId, CancellationToken ct)
+    {
+        var doc = await db.JobDocuments.FirstOrDefaultAsync(d => d.Id == jobDocumentId && d.JobId == id, ct);
+        if (doc is null) return null;
+        var stored = await db.CustomerDocuments.FirstOrDefaultAsync(c => c.Id == doc.CustomerDocumentId, ct);
+        if (stored is { StoredFileName.Length: > 0 } && await store.ReadFileAsync(stored.StoredFileName, ct) is { } server)
+            return (server, stored.OriginalFileName);
+        if (stored?.LocalPath is { } local && File.Exists(local))
+            return (await File.ReadAllBytesAsync(local, ct), Path.GetFileName(local));
+        var job = await db.Jobs.FirstAsync(j => j.Id == id, ct);
+        return await folder.ReadAsync(job, doc.DocumentKey, doc.Side, ct) is { } copy
+            ? (copy.Content, stored?.OriginalFileName ?? doc.DocumentKey)
+            : null;
+    }
+
     /// The CAN registration details the operator checked (the Aadhaar number is not kept here).
     public async Task SaveCanFormAsync(Guid id, IReadOnlyDictionary<string, string> values, CancellationToken ct)
     {

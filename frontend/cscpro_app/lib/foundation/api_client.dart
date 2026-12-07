@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -65,7 +66,13 @@ class ApiClient {
       onUnauthorized();
       return ApiException('Your login has expired. Please log in again.', statusCode: 401);
     }
-    final data = e.response?.data;
+    var data = e.response?.data;
+    // A download asked as bytes carries its error as JSON bytes: read it.
+    if (data is List<int>) {
+      try {
+        data = jsonDecode(utf8.decode(data));
+      } catch (_) {/* not JSON */}
+    }
     if (data is Map) {
       final fieldErrors = <String, String>{};
       final raw = data['fieldErrors'];

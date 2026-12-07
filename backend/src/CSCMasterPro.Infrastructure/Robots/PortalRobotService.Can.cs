@@ -112,6 +112,9 @@ public sealed partial class PortalRobotService
                 await next.ClickAsync();
                 await SettleAsync(page);
                 await RecordFormAsync(page, FormFileName(page.Url));   // the service's application form
+                if (await AlreadyAppliedAsync(page))
+                    return OperationResult<RobotStatus>.Success(Set(portalKey, RobotState.LoggedIn,
+                        $"CAN {row.CanNumber} selected, but e-Sevai says this service was already applied for with it. The saved application is opened next.", _status.OpenServiceCode) with { AlreadyApplied = true });
             }
             _canResult = null;
             return OperationResult<RobotStatus>.Success(Set(portalKey, RobotState.LoggedIn,
@@ -210,6 +213,9 @@ public sealed partial class PortalRobotService
             await page.Locator(PortalFormMaps.CanSelectProceed).First.ClickAsync();
             await SettleAsync(page);
             await RecordFormAsync(page, FormFileName(page.Url));   // the service's application form
+            if (await AlreadyAppliedAsync(page))
+                return OperationResult<RobotStatus>.Success(Set(portalKey, RobotState.LoggedIn,
+                    $"CAN {_selectedCan} verified, but e-Sevai says this service was already applied for with it. The saved application is opened next.", _status.OpenServiceCode) with { AlreadyApplied = true });
             if (_lastDialog is { Length: > 0 } alert)
                 return OperationResult<RobotStatus>.Invalid(alert);
             _canResult = null;

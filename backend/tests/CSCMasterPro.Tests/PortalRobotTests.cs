@@ -560,6 +560,66 @@ public class PortalRobotTests : IAsyncLifetime
         Assert.True(File.Exists(Path.Combine(_dir, "form-upload.txt")));          // recorded for the next step
     }
 
+    // Shaped like the recorded uploadDocs.xhtml: document type list, document number, a hidden
+    // RichFaces file box whose Upload button appears once a file is given, the list of
+    // uploaded documents, and the error line ss:msg2.
+    private const string UploadPage = """
+        <html><head><title>Upload</title></head><body><h1>Upload Documents</h1>
+        <select id="ss:do"><option value="">S E L E C T</option><option value="1">Photo</option>
+          <option value="2">Any Address Proof</option><option value="3">Community Certificate of Father or Community Certificate of Sibling</option></select>
+        <input id="ss:dscnum" maxlength="25" />
+        <label class="rf-fu-btn-add">Add<input type="file" class="rf-fu-inp" style="display:none" onchange="picked()" /></label>
+        <div id="uploader"></div>
+        <table id="ss:msg2"><tr><td><span></span><span id="msg"></span></td></tr></table>
+        <table><tbody id="ss:docTable:tb"></tbody></table>
+        <script>
+          function picked() {
+            document.getElementById('uploader').innerHTML = '<span class="rf-fu-btn-upl"><span class="rf-fu-btn-cnt-upl" onclick="up()">Upload</span></span>';
+          }
+          function up() {
+            var list = document.getElementById('ss:do');
+            var no = document.getElementById('ss:dscnum').value;
+            setTimeout(function () {
+              if (!no) { document.getElementById('msg').innerText = 'Enter Document No'; return; }
+              document.getElementById('msg').innerText = '';
+              document.getElementById('ss:docTable:tb').insertAdjacentHTML('beforeend',
+                '<tr><td>' + list.options[list.selectedIndex].text + '</td><td>' + no + '</td></tr>');
+              document.getElementById('uploader').innerHTML = '';
+            }, 800);
+          }
+        </script></body></html>
+        """;
+
+    [Fact]
+    public async Task Documents_are_uploaded_to_the_portal_one_by_one_and_its_errors_come_back()
+    {
+        File.WriteAllText(Path.Combine(_dir, "uploadDocs.html"), UploadPage);
+        var photo = Path.Combine(_dir, "photo.jpg");
+        File.WriteAllBytes(photo, [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3]);
+        await _robot.RunLoginAsync("tn.esevai", LocalMap(), Creds, default);
+        await _robot.SubmitCaptchaAsync("tn.esevai", "GOOD", default);
+        await _robot.OpenServiceAsync("tn.esevai", "REV-103", "Income Certificate", default);
+        await _robot.Page!.GotoAsync(new Uri(Path.Combine(_dir, "uploadDocs.html")).AbsoluteUri);   // after Submit
+
+        var read = await _robot.ReadUploadPageAsync(default);
+        Assert.True(read.Status == ResultStatus.Success, read.Error);
+        var state = read.Value!;
+        Assert.Equal(["Photo", "Any Address Proof", "Community Certificate of Father or Community Certificate of Sibling"], state.Choices);
+        Assert.Empty(state.UploadedRows);
+
+        var ok = await _robot.UploadDocumentAsync("Photo", "1", photo, default);
+        Assert.Equal(ResultStatus.Success, ok.Status);
+        var failed = await _robot.UploadDocumentAsync("Any Address Proof", "", photo, default);
+        Assert.Equal(ResultStatus.ValidationFailed, failed.Status);
+        Assert.Contains("Enter Document No", failed.Error);
+        var community = await _robot.UploadDocumentAsync("Community Certificate", "CC-1", photo, default);
+        Assert.Equal(ResultStatus.Success, community.Status);
+
+        var after = (await _robot.ReadUploadPageAsync(default)).Value!;
+        Assert.Equal(2, after.UploadedRows.Count);
+        Assert.Contains(after.UploadedRows, r => r.StartsWith("Photo"));
+    }
+
     [Fact]
     public async Task Can_search_shows_every_can_masks_aadhaar_and_selects_the_picked_row()
     {

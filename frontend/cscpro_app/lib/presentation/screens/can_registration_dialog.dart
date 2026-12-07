@@ -195,7 +195,7 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
       return TextFormField(
         initialValue: f.value ?? '',
         enabled: false,
-        decoration: InputDecoration(labelText: f.label, isDense: true, helperText: 'From the CAN on e-Sevai'),
+        decoration: InputDecoration(labelText: f.label, isDense: true, helperText: _stage == 'review' ? null : 'From the CAN on e-Sevai'),
       );
     }
     final editable = _stage == 'edit' && !_busy;
@@ -340,6 +340,13 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
                     child: const Text('Confirm OTP and Register'),
                   ),
                 ],
+                if (_stage == 'review')
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(backgroundColor: Colors.green.shade700),
+                    onPressed: _busy ? null : _register,
+                    icon: const Icon(Icons.send),
+                    label: const Text('Correct: Submit on e-Sevai'),
+                  ),
                 if (_stage == 'submit') ...[
                   TextButton(onPressed: _busy ? null : () => setState(() => _stage = 'edit'), child: const Text('Change details')),
                   const SizedBox(width: 8),

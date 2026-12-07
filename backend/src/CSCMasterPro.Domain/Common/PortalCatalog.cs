@@ -262,3 +262,38 @@ public static class PortalFormMaps
         ["REV-101"] = TnCommunityCertificate,
     };
 }
+
+/// One e-Sevai document type on the upload page and what fills it: the application's upload
+/// slots (the first one uploaded is used; front and back are joined into one picture) and
+/// where its Document No. comes from (profile keys; else Fixed).
+public record PortalUploadDoc(string PortalText, string[] Slots, string[] NumberKeys, string? Fixed = null);
+
+/// The e-Sevai document upload page (tnedistrict uploadDocs.xhtml), RECORDED on 2026-12-06,
+/// with the steps the shop's earlier automation (JayamCSC) used for the RichFaces uploader.
+public static class PortalUploadMaps
+{
+    public const string Marker = "[id='ss:do']";
+    public const string DocumentList = "[id='ss:do']";
+    public const string DocumentNumber = "[id='ss:dscnum']";
+    public const string FileInput = "input[type=file]";
+    /// The uploader's "Add" button: pressed so e-Sevai opens its own file chooser.
+    public const string AddButton = ".rf-fu-btn-add";
+    public const string UploadButton = ".rf-fu-btn-cnt-upl";
+    public const string Messages = "[id='ss:msg2']";
+    public const string UploadedTable = "[id='ss:docTable:tb']";
+    /// The citizen's self-declaration form to print and sign; payment stays with the operator.
+    public const string SelfDeclarationLink = "[id='ss:decForm1']";
+    public const string PayButton = "[id='ss:paymentCitizen']";
+
+    /// Per service: e-Sevai's document types (as their names start) and the uploads for them.
+    public static readonly IReadOnlyDictionary<string, IReadOnlyList<PortalUploadDoc>> Services = new Dictionary<string, IReadOnlyList<PortalUploadDoc>>
+    {
+        ["REV-101"] =
+        [
+            new("Photo", ["photo"], [], "1"),
+            new("Any Address Proof", ["aadhaar", "ration_card"], [CanonicalKeys.AadhaarNumber, CanonicalKeys.RationCardNo]),
+            new("Community Certificate", ["parent_community_certificate", "school_record"], [CanonicalKeys.CommunityCertificateNo], "1"),
+            new("Self-Declaration", ["self_declaration"], [], "1"),
+        ],
+    };
+}

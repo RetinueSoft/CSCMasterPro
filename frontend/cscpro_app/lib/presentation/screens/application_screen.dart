@@ -9,7 +9,9 @@ import '../../application/providers.dart';
 import '../../core_engine/models.dart';
 import '../../foundation/api_client.dart';
 import '../widgets/common.dart';
+import '../../foundation/open_pdf.dart';
 import '../widgets/image_viewer.dart';
+import '../widgets/photo_crop.dart';
 import 'can_registration_dialog.dart';
 
 /// One application: upload each needed document into its slot (grouped by whose
@@ -134,7 +136,11 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
       return;
     }
     if (up.contentType == 'application/pdf') {
-      showMessage(context, 'PDF preview is not available yet: ${up.fileName}');
+      try {
+        openPdf(await ref.read(applicationRepositoryProvider).file(widget.id, up.id));
+      } catch (e) {
+        if (mounted) showMessage(context, '${up.fileName}: $e', error: true);
+      }
       return;
     }
     try {
@@ -242,6 +248,10 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
           Text('4. Application form (${a.serviceCode})', style: theme.textTheme.titleMedium),
           const SizedBox(height: 8),
           _ServiceFormCard(application: a, onChanged: _load),
+          const SizedBox(height: 20),
+          Text('5. Documents on e-Sevai', style: theme.textTheme.titleMedium),
+          const SizedBox(height: 8),
+          _PortalDocumentsCard(application: a, onUpload: _upload),
         ],
       ],
       const SizedBox(height: 40),
@@ -636,6 +646,7 @@ class _CanCardState extends ConsumerState<_CanCard> {
         if (!mounted) return;
         setState(() => (_waitingOtp = s.waitingForOtp, _message = s.message, _result = s.waitingForOtp ? _result : null));
         if (!s.waitingForOtp) widget.onChanged();
+        if (s.alreadyApplied) await _openSaved();
       });
 
   void _confirmSelectOtp() => _do(() async {
@@ -646,6 +657,7 @@ class _CanCardState extends ConsumerState<_CanCard> {
           _otp.clear();
           widget.onChanged();
         }
+        if (s.alreadyApplied) await _openSaved();
       });
 
   /// Opens e-Sevai's registration form and shows it here to check (reading e-Sevai's lists
@@ -681,6 +693,30 @@ class _CanCardState extends ConsumerState<_CanCard> {
     if (!mounted) return;
     setState(() => (_waitingOtp = s.waitingForOtp, _message = s.message, _result = s.waitingForOtp ? _result : null));
     if (!s.waitingForOtp) widget.onChanged();
+    if (s.alreadyApplied) await _openSaved();
+  }
+
+  /// e-Sevai refused a new application (already applied with this CAN): the robot opens the
+  /// saved application (Saved Application > View) and shows its details here to check.
+  Future<void> _openSaved() async {
+    setState(() => _message = 'Already applied with this CAN. Opening the saved application on e-Sevai…');
+    final form = await ref.read(applicationRepositoryProvider).openSavedApplication(widget.application.id);
+    if (!mounted) return;
+    setState(() => _message = null);
+    final a = widget.application;
+    final result = await showDialog<String?>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => CanRegistrationDialog(
+        applicationId: a.id,
+        form: form,
+        serviceForm: true,
+        title: '${a.serviceCode} ${a.serviceName}: saved application on e-Sevai',
+      ),
+    );
+    if (!mounted) return;
+    if (result == 'submitted') setState(() => _message = 'Submitted on e-Sevai. Next: the documents (step 5).');
+    widget.onChanged();
   }
 
   @override
@@ -794,11 +830,14 @@ class _ServiceFormCardState extends ConsumerState<_ServiceFormCard> {
   bool _working = false;
   String? _message;
 
-  Future<void> _open() async {
+  Future<void> _open({bool saved = false}) async {
     final a = widget.application;
-    setState(() => (_working = true, _message = 'Reading the ${a.serviceCode} form on e-Sevai…'));
+    setState(() => (_working = true, _message = saved
+        ? 'Opening the saved application on e-Sevai…'
+        : 'Reading the ${a.serviceCode} form on e-Sevai…'));
     try {
-      final form = await ref.read(applicationRepositoryProvider).openServiceForm(a.id);
+      final repo = ref.read(applicationRepositoryProvider);
+      final form = saved ? await repo.openSavedApplication(a.id) : await repo.openServiceForm(a.id);
       if (!mounted) return;
       setState(() => _message = null);
       final result = await showDialog<String?>(
@@ -808,7 +847,7 @@ class _ServiceFormCardState extends ConsumerState<_ServiceFormCard> {
           applicationId: a.id,
           form: form,
           serviceForm: true,
-          title: '${a.serviceCode} ${a.serviceName}: application form on e-Sevai',
+          title: '${a.serviceCode} ${a.serviceName}: ${saved ? 'saved application' : 'application form'} on e-Sevai',
         ),
       );
       if (!mounted) return;
@@ -833,12 +872,317 @@ class _ServiceFormCardState extends ConsumerState<_ServiceFormCard> {
                   "You check it and give what is missing; e-Sevai's Submit only when you press it."),
             ),
             const SizedBox(width: 12),
+            TextButton(
+              onPressed: _working ? null : () => _open(saved: true),
+              child: const Text('Already applied: open saved application'),
+            ),
+            const SizedBox(width: 8),
             FilledButton.icon(
               onPressed: _working ? null : _open,
               icon: const Icon(Icons.edit_document),
               label: const Text('Fill application form'),
             ),
           ]),
+          if (_working) const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator()),
+          if (_message != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_message!)),
+        ]),
+      ),
+    );
+  }
+}
+
+/// Step 5: the application's documents onto e-Sevai's upload page, after the form was
+/// submitted. Payment on e-Sevai stays with the operator.
+class _PortalDocumentsCard extends ConsumerStatefulWidget {
+  const _PortalDocumentsCard({required this.application, required this.onUpload});
+  final Application application;
+
+  /// Uploads a file into one of the application's slots (the screen's own Upload).
+  final Future<void> Function(UploadSlot slot) onUpload;
+
+  @override
+  ConsumerState<_PortalDocumentsCard> createState() => _PortalDocumentsCardState();
+}
+
+class _PortalDocumentsCardState extends ConsumerState<_PortalDocumentsCard> {
+  PortalDocuments? _docs;
+  final Map<String, TextEditingController> _numbers = {};
+  /// The files as they will go to e-Sevai, by e-Sevai document type (null = could not be made).
+  final Map<String, Uint8List?> _previews = {};
+  final Map<String, String> _previewProblems = {};
+  /// Document types the operator ticked as readable.
+  final Set<String> _readable = {};
+  /// The photo's 35 x 45 frame the operator placed, "x,y,w,h" (none: the robot's own frame).
+  final Map<String, String> _crops = {};
+  bool _working = false;
+  String? _message;
+
+  @override
+  void dispose() {
+    for (final c in _numbers.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  List<PortalDocumentRow> get _pending => _docs?.rows.where((r) => !r.uploaded && r.uploadIds.isNotEmpty).toList() ?? [];
+
+  Future<void> _run(Future<PortalDocuments> Function() call, String working) async {
+    setState(() => (_working = true, _message = working));
+    try {
+      final docs = await call();
+      if (!mounted) return;
+      setState(() {
+        _docs = docs;
+        _message = docs.message;
+        for (final r in docs.rows) {
+          _numbers.putIfAbsent(r.portalText, () => TextEditingController(text: r.documentNumber ?? ''));
+        }
+      });
+      await _loadPreviews();
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _message = e.message);
+    } finally {
+      if (mounted) setState(() => _working = false);
+    }
+  }
+
+  /// Makes the picture e-Sevai will get for each document, so the operator can look at it.
+  Future<void> _loadPreviews() async {
+    for (final r in _pending) {
+      if (_previews.containsKey(r.portalText)) continue;
+      try {
+        final bytes = await ref.read(applicationRepositoryProvider).portalDocumentPreview(
+            widget.application.id, r.uploadIds, doc: r.portalText, crop: _crops[r.portalText]);
+        if (!mounted) return;
+        setState(() => _previews[r.portalText] = bytes);
+      } on ApiException catch (e) {
+        if (!mounted) return;
+        setState(() {
+          _previews[r.portalText] = null;
+          _previewProblems[r.portalText] = e.message;
+        });
+      }
+    }
+  }
+
+  /// A document the application does not have yet (e.g. the signed self-declaration): upload it
+  /// here, then read e-Sevai's page again.
+  Future<void> _uploadMissing(PortalDocumentRow r) async {
+    final slot = widget.application.slots.where((s) => s.documentKey == r.slot).firstOrNull;
+    if (slot == null) return;
+    await widget.onUpload(slot);
+    if (mounted) _check();
+  }
+
+  void _check() {
+    _previews.clear();
+    _previewProblems.clear();
+    _readable.clear();
+    _crops.clear();
+    _run(() => ref.read(applicationRepositoryProvider).portalDocuments(widget.application.id),
+        'Reading the e-Sevai upload page…');
+  }
+
+  void _upload({required bool goToPayment}) {
+    final rows = _pending;
+    _run(
+      () => ref.read(applicationRepositoryProvider).uploadPortalDocuments(
+          widget.application.id, rows, {for (final e in _numbers.entries) e.key: e.value.text.trim()},
+          goToPayment: goToPayment, crops: _crops),
+      rows.isEmpty ? 'Opening e-Sevai payment…' : 'Uploading ${rows.length} document(s) to e-Sevai…',
+    );
+  }
+
+  /// Places the photo's 35 x 45 frame on the whole picture, then makes the preview again.
+  Future<void> _cropPhoto(PortalDocumentRow r) async {
+    try {
+      final whole = await ref.read(applicationRepositoryProvider)
+          .portalDocumentPreview(widget.application.id, r.uploadIds, doc: r.portalText, raw: true);
+      if (!mounted) return;
+      final crop = await showDialog<String>(
+          context: context, builder: (_) => PhotoCropDialog(bytes: whole, initial: _crops[r.portalText]));
+      if (crop == null || !mounted) return;
+      setState(() {
+        _crops[r.portalText] = crop;
+        _previews.remove(r.portalText);
+        _readable.remove(r.portalText);
+      });
+      await _loadPreviews();
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _message = e.message);
+    }
+  }
+
+  bool _isPdf(Uint8List b) => b.length > 4 && b[0] == 0x25 && b[1] == 0x50 && b[2] == 0x44 && b[3] == 0x46;
+
+  void _enlarge(String title, Uint8List bytes) {
+    final size = MediaQuery.of(context).size;
+    showDialog<void>(
+      context: context,
+      builder: (c) => Dialog(
+        child: SizedBox(
+          width: size.width * 0.85,
+          height: size.height * 0.85,
+          child: Column(children: [
+            Padding(padding: const EdgeInsets.all(8), child: Text(title, style: Theme.of(context).textTheme.titleMedium)),
+            Expanded(child: DocumentImageViewer(bytes: bytes)),
+            TextButton(onPressed: () => Navigator.pop(c), child: const Text('Close')),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Widget _previewBox(PortalDocumentRow r) {
+    final bytes = _previews[r.portalText];
+    if (bytes == null) {
+      if (!_previews.containsKey(r.portalText)) {
+        return const SizedBox(width: 140, height: 100, child: Center(child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2))));
+      }
+      // The file cannot be made for e-Sevai: say why, and offer to upload it again.
+      return SizedBox(
+        width: 260,
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Text(_previewProblems[r.portalText] ?? 'No picture.',
+              style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.error), textAlign: TextAlign.center),
+          if (r.slot != null)
+            TextButton.icon(
+              onPressed: _working ? null : () => _uploadMissing(r),
+              icon: const Icon(Icons.upload, size: 16),
+              label: const Text('Upload again'),
+            ),
+        ]),
+      );
+    }
+    if (_isPdf(bytes)) {
+      return SizedBox(
+        width: 140,
+        height: 100,
+        child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+          Text('PDF, ${(bytes.length / 1024).round()} KB'),
+          TextButton.icon(
+            onPressed: () => openPdf(bytes),
+            icon: const Icon(Icons.picture_as_pdf, size: 16),
+            label: const Text('View PDF'),
+          ),
+        ]),
+      );
+    }
+    return InkWell(
+      onTap: () => _enlarge(r.portalText, bytes),
+      child: Column(children: [
+        Image.memory(bytes, width: 140, height: 100, fit: BoxFit.contain),
+        Text('${(bytes.length / 1024).round()} KB - click to enlarge', style: const TextStyle(fontSize: 11)),
+        if (r.slot != null && !r.portalText.toLowerCase().startsWith('photo'))
+          TextButton(onPressed: _working ? null : () => _uploadMissing(r), child: const Text('Upload again', style: TextStyle(fontSize: 12))),
+        if (r.portalText.toLowerCase().startsWith('photo'))
+          TextButton.icon(
+            onPressed: _working ? null : () => _cropPhoto(r),
+            icon: const Icon(Icons.crop, size: 16),
+            label: const Text('Frame 35 × 45'),
+          ),
+      ]),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final docs = _docs;
+    final pending = _pending;
+    final allChecked = pending.every((r) => _readable.contains(r.portalText));
+    final allOnPortal = docs != null && docs.rows.isNotEmpty && docs.rows.every((r) => r.uploaded);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            const Expanded(
+              child: Text('The robot takes the files uploaded at the start of this application, joins front and back into one '
+                  'picture and makes it small enough for e-Sevai. Check each picture is readable and tick it. '
+                  'The robot then picks each document type, types its number, uploads and opens e-Sevai payment. '
+                  'You make the payment. e-Sevai takes pdf, jpeg, jpg, gif, png: a document up to 200 KB, '
+                  'a photo (35 × 45 mm) up to 50 KB. Use "Frame 35 × 45" to place the photo\'s frame.'),
+            ),
+            const SizedBox(width: 12),
+            OutlinedButton.icon(
+              onPressed: _working ? null : _check,
+              icon: const Icon(Icons.refresh),
+              label: Text(docs == null ? 'Check documents on e-Sevai' : 'Check again'),
+            ),
+          ]),
+          if (docs != null) ...[
+            const SizedBox(height: 8),
+            for (final r in docs.rows)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
+                  Icon(r.uploaded ? Icons.check_circle : (r.uploadIds.isEmpty ? Icons.error_outline : Icons.upload_file),
+                      color: r.uploaded ? Colors.green : (r.uploadIds.isEmpty ? theme.colorScheme.error : null)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    flex: 3,
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text(r.portalText, style: theme.textTheme.titleSmall),
+                      Text(r.uploaded ? 'On e-Sevai' : (r.fileNames ?? r.problem ?? ''), style: const TextStyle(fontSize: 12)),
+                    ]),
+                  ),
+                  if (!r.uploaded && r.uploadIds.isEmpty && r.slot != null)
+                    FilledButton.tonalIcon(
+                      onPressed: _working ? null : () => _uploadMissing(r),
+                      icon: const Icon(Icons.upload),
+                      label: const Text('Upload'),
+                    ),
+                  if (!r.uploaded && r.uploadIds.isNotEmpty) ...[
+                    _previewBox(r),
+                    const SizedBox(width: 8),
+                    SizedBox(
+                      width: 130,
+                      child: CheckboxListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        title: const Text('Readable', style: TextStyle(fontSize: 13)),
+                        value: _readable.contains(r.portalText),
+                        onChanged: _working || _previews[r.portalText] == null
+                            ? null
+                            : (v) => setState(() => v == true ? _readable.add(r.portalText) : _readable.remove(r.portalText)),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(width: 8),
+                  SizedBox(
+                    width: 200,
+                    child: TextField(
+                      controller: _numbers[r.portalText],
+                      enabled: !r.uploaded && !_working,
+                      decoration: const InputDecoration(labelText: 'Document No.', isDense: true),
+                    ),
+                  ),
+                ]),
+              ),
+            const SizedBox(height: 8),
+            Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+              if (pending.isNotEmpty)
+                OutlinedButton.icon(
+                  onPressed: _working || !allChecked ? null : () => _upload(goToPayment: false),
+                  icon: const Icon(Icons.cloud_upload_outlined),
+                  label: Text('Upload ${pending.length} only'),
+                ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                onPressed: _working || !allChecked || (pending.isEmpty && !allOnPortal) ? null : () => _upload(goToPayment: true),
+                icon: const Icon(Icons.payments_outlined),
+                label: Text(pending.isEmpty ? 'Go to e-Sevai payment' : 'Upload ${pending.length} and go to payment'),
+              ),
+            ]),
+            if (pending.isNotEmpty && !allChecked)
+              const Align(
+                alignment: Alignment.centerRight,
+                child: Text('Tick "Readable" on every picture first.', style: TextStyle(fontSize: 12)),
+              ),
+          ],
           if (_working) const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator()),
           if (_message != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_message!)),
         ]),
@@ -866,9 +1210,27 @@ class _CheckDialog extends ConsumerStatefulWidget {
 }
 
 class _CheckDialogState extends ConsumerState<_CheckDialog> {
-  late final Map<String, TextEditingController> _values = {
-    for (final f in widget.slot.upload!.fields) f.key: TextEditingController(text: f.value),
-  };
+  /// An Aadhaar card always lists these details; one that was not read stays empty to fill in.
+  static const _aadhaarDefaults = [
+    'name.en', 'name.ta', 'dob', 'gender',
+    'address.door', 'address.street', 'address.city', 'address.district', 'address.state', 'address.pincode',
+    'address.ta.door', 'address.ta.street', 'address.ta.city', 'address.ta.district', 'address.ta.state', 'address.ta.pincode',
+  ];
+
+  late final Map<String, TextEditingController> _values = () {
+    final read = {for (final f in widget.slot.upload!.fields) f.key: f.value};
+    final aadhaar = widget.slot.documentKey.toLowerCase().contains('aadhaar');
+    final side = widget.slot.side;
+    final defaults = !aadhaar
+        ? <String>[]
+        : [
+            for (final k in _aadhaarDefaults)
+              if (side != 'Front' || !k.startsWith('address')) // the front has no address
+                if (side != 'Back' || k.startsWith('address')) k,
+          ];
+    final keys = [...defaults, ...read.keys.where((k) => !defaults.contains(k))];
+    return {for (final k in keys) k: TextEditingController(text: read[k] ?? '')};
+  }();
   late final Map<String, ExtractedField> _read = {for (final f in widget.slot.upload!.fields) f.key: f};
   Map<String, String> _errors = {};
   bool _saving = false;

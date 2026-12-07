@@ -184,3 +184,15 @@ public record PortalFormChoiceRequest(string Field, string Value);
 public record PortalFormFillRequest(IReadOnlyDictionary<string, string> Values);
 
 public record OtpRequest(string Otp);
+
+/// One e-Sevai document type on the upload page, with the application's upload chosen for it.
+/// Uploaded: e-Sevai already lists it. Files: the application's uploads for it (front/back joined).
+public record PortalDocumentRow(
+    string PortalText, string? Slot, IReadOnlyList<Guid> UploadIds, string? FileNames, string? DocumentNumber,
+    bool Uploaded, string? Problem = null);
+
+public record PortalDocumentsDto(IReadOnlyList<PortalDocumentRow> Rows, IReadOnlyList<string> PortalChoices, string Message);
+
+public record PortalUploadRequest(IReadOnlyList<PortalUploadItem> Items, bool GoToPayment = false);
+
+public record PortalUploadItem(string PortalText, IReadOnlyList<Guid> UploadIds, string DocumentNumber, string? Crop = null);

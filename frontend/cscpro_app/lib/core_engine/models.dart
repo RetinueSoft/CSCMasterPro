@@ -458,12 +458,15 @@ String applicationStatusLabel(String s) => switch (s) {
 
 /// The portal robot's state (login).
 class RobotStatus {
-  RobotStatus(this.state, this.message, this.captchaVersion, this.visible, [this.openServiceCode, this.waitingForOtp = false]);
+  RobotStatus(this.state, this.message, this.captchaVersion, this.visible, [this.openServiceCode, this.waitingForOtp = false, this.alreadyApplied = false]);
   factory RobotStatus.fromJson(Map<String, dynamic> j) => RobotStatus(
-      j['state'], j['message'], j['captchaVersion'], j['visible'] ?? false, j['openServiceCode'], j['waitingForOtp'] ?? false);
+      j['state'], j['message'], j['captchaVersion'], j['visible'] ?? false, j['openServiceCode'], j['waitingForOtp'] ?? false, j['alreadyApplied'] ?? false);
 
   /// The portal sent the citizen an OTP (picking a CAN); the operator types it in the app.
   final bool waitingForOtp;
+
+  /// e-Sevai says this service was already applied for with the CAN: the saved application is opened.
+  final bool alreadyApplied;
 
   /// The service whose form the robot has open on the portal (e.g. REV-103).
   final String? openServiceCode;
@@ -555,4 +558,26 @@ class FormOption {
   FormOption(this.value, this.text);
   final String value;
   final String text;
+}
+
+/// Step 5: e-Sevai's document types and the application's files for them.
+class PortalDocuments {
+  PortalDocuments(this.rows, this.message);
+  factory PortalDocuments.fromJson(Map<String, dynamic> j) =>
+      PortalDocuments([for (final r in j['rows']) PortalDocumentRow.fromJson(r)], j['message'] ?? '');
+  final List<PortalDocumentRow> rows;
+  final String message;
+}
+
+class PortalDocumentRow {
+  PortalDocumentRow(this.portalText, this.slot, this.uploadIds, this.fileNames, this.documentNumber, this.uploaded, this.problem);
+  factory PortalDocumentRow.fromJson(Map<String, dynamic> j) => PortalDocumentRow(j['portalText'], j['slot'],
+      [for (final id in j['uploadIds']) id as String], j['fileNames'], j['documentNumber'], j['uploaded'] ?? false, j['problem']);
+  final String portalText;
+  final String? slot;
+  final List<String> uploadIds;
+  final String? fileNames;
+  final String? documentNumber;
+  final bool uploaded;
+  final String? problem;
 }

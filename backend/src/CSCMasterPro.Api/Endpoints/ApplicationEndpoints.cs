@@ -68,12 +68,29 @@ public static class ApplicationEndpoints
         // the details e-Sevai already has), change a list, fill, Submit (operator's button).
         group.MapPost("/{id:guid}/service-form", async (Guid id, HttpContext http, ServiceFormService s, CancellationToken ct) =>
             (await s.OpenAsync(id, http.User.UserId(), ct)).ToHttpResult());
+        group.MapPost("/{id:guid}/service-form/saved", async (Guid id, HttpContext http, ServiceFormService s, CancellationToken ct) =>
+            (await s.OpenSavedAsync(id, http.User.UserId(), ct)).ToHttpResult());
         group.MapPost("/{id:guid}/service-form/choose", async (Guid id, PortalFormChoiceRequest r, ServiceFormService s, CancellationToken ct) =>
             (await s.ChooseAsync(id, r, ct)).ToHttpResult());
         group.MapPost("/{id:guid}/service-form/fill", async (Guid id, PortalFormFillRequest r, ServiceFormService s, CancellationToken ct) =>
             (await s.FillAsync(id, r, ct)).ToHttpResult());
         group.MapPost("/{id:guid}/service-form/submit", async (Guid id, ServiceFormService s, CancellationToken ct) =>
             (await s.SubmitAsync(id, ct)).ToHttpResult());
+
+        // Step 5: the application's documents onto e-Sevai's upload page (payment stays with the operator).
+        group.MapGet("/{id:guid}/portal-documents", async (Guid id, HttpContext http, PortalDocumentService s, CancellationToken ct) =>
+            (await s.PlanAsync(id, http.User.UserId(), ct)).ToHttpResult());
+        group.MapGet("/{id:guid}/portal-documents/preview", async (Guid id, string ids, string? doc, string? crop, bool? raw, PortalDocumentService s, CancellationToken ct) =>
+        {
+            var list = ids.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(x => Guid.TryParse(x, out var g) ? g : Guid.Empty).Where(g => g != Guid.Empty).ToList();
+            var result = await s.PreviewAsync(id, list, doc, crop, raw == true, ct);
+            return result.Status == ResultStatus.Success
+                ? Results.File(result.Value.Content, result.Value.ContentType)
+                : result.ToHttpResult();
+        });
+        group.MapPost("/{id:guid}/portal-documents/upload", async (Guid id, PortalUploadRequest r, HttpContext http, PortalDocumentService s, CancellationToken ct) =>
+            (await s.UploadAsync(id, r, http.User.UserId(), ct)).ToHttpResult());
 
         // The operator's corrections to what was read from one upload.
         group.MapPut("/{id:guid}/files/{jobDocumentId:guid}/fields", async (

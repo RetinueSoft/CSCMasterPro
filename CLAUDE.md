@@ -17,7 +17,7 @@ Sibling repos follow the same patterns: `../IDManageraNew` (Clean Architecture,
   registration that button is "Confirm OTP and Register": the operator has checked the
   details, typed the citizen's OTP and pressed it. For a service's application form (e.g.
   REV-101) it is "Fill and Submit on e-Sevai", pressed after checking the form in the app.
-  Pay stays with the operator.
+  For the document upload page it is "Upload and go to payment", pressed after the operator checked each prepared picture is readable: the robot uploads and opens e-Sevai's payment page. Pay stays with the operator.
 - ID images and Aadhaar data stay on the shop PC: no cloud OCR or upload.
 - Store Aadhaar numbers masked; the full number only in the encrypted column, with
   each use logged.

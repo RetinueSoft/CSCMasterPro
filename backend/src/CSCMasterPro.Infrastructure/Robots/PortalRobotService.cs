@@ -11,7 +11,7 @@ public enum RobotState { NotStarted, Opening, WaitingForCaptcha, CheckingCaptcha
 
 /// CaptchaVersion changes every time a new CAPTCHA picture is ready (null: none).
 public record RobotStatus(string PortalKey, RobotState State, string Message, DateTimeOffset UpdatedAt,
-    int? CaptchaVersion = null, bool Visible = false, string? OpenServiceCode = null, bool WaitingForOtp = false);
+    int? CaptchaVersion = null, bool Visible = false, string? OpenServiceCode = null, bool WaitingForOtp = false, bool AlreadyApplied = false);
 
 public record OutlineItem(string Tag, string? Id, string? Name, string? Type, string? Cls, string? Text,
     string? Href, string? Onclick, List<string>? Options, bool Visible);

@@ -229,6 +229,11 @@ class ApplicationRepository {
       (d) => d.post('/api/applications/$id/service-form', options: Options(receiveTimeout: const Duration(minutes: 3))),
       (data) => PortalForm.fromJson(data));
 
+  /// The saved application on e-Sevai (the service was already applied for with the CAN), as it is.
+  Future<PortalForm> openSavedApplication(String id) => _api.call(
+      (d) => d.post('/api/applications/$id/service-form/saved', options: Options(receiveTimeout: const Duration(minutes: 3))),
+      (data) => PortalForm.fromJson(data));
+
   Future<List<PortalFormField>> chooseServiceFormOption(String id, String field, String value) => _api.call(
       (d) => d.post('/api/applications/$id/service-form/choose', data: {'field': field, 'value': value}),
       (data) => [for (final f in data) PortalFormField.fromJson(f)]);
@@ -237,6 +242,31 @@ class ApplicationRepository {
       (d) => d.post('/api/applications/$id/service-form/fill',
           data: {'values': values}, options: Options(receiveTimeout: const Duration(minutes: 3))),
       (data) => PortalForm.fromJson(data));
+
+  /// Step 5: e-Sevai's document types and the application's files for them.
+  Future<PortalDocuments> portalDocuments(String id) => _api.call(
+      (d) => d.get('/api/applications/$id/portal-documents'), (data) => PortalDocuments.fromJson(data));
+
+  /// The file as it will go to e-Sevai (joined, made small), to check it is readable.
+  /// [raw]: the whole picture (to place a photo's frame); [crop]: the photo's frame "x,y,w,h".
+  Future<Uint8List> portalDocumentPreview(String id, List<String> uploadIds,
+          {String? doc, String? crop, bool raw = false}) => _api.call(
+      (d) => d.get('/api/applications/$id/portal-documents/preview',
+          queryParameters: {'ids': uploadIds.join(','), 'doc': ?doc, 'crop': ?crop, if (raw) 'raw': true}, options: Options(responseType: ResponseType.bytes)),
+      (data) => Uint8List.fromList(data as List<int>));
+
+  /// Uploads the documents to e-Sevai (each takes a while); [goToPayment] then opens e-Sevai's payment page.
+  Future<PortalDocuments> uploadPortalDocuments(String id, List<PortalDocumentRow> rows, Map<String, String> numbers,
+          {bool goToPayment = false, Map<String, String> crops = const {}}) => _api.call(
+      (d) => d.post('/api/applications/$id/portal-documents/upload',
+          data: {
+            'items': [
+              for (final r in rows) {'portalText': r.portalText, 'uploadIds': r.uploadIds, 'documentNumber': numbers[r.portalText] ?? '', 'crop': crops[r.portalText]}
+            ],
+            'goToPayment': goToPayment,
+          },
+          options: Options(receiveTimeout: const Duration(minutes: 6))),
+      (data) => PortalDocuments.fromJson(data));
 
   /// The operator pressed "Submit on e-Sevai".
   Future<PortalForm> submitServiceForm(String id) => _api.call(
