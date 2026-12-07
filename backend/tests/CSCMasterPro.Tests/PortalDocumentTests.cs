@@ -31,6 +31,20 @@ public class PortalDocumentTests
     }
 
     [Fact]
+    public void A_photo_turned_by_the_operator_is_cropped_after_the_turn()
+    {
+        Assert.Equal(1, PortalDocumentService.ParseCrop("0.1,0.1,0.5,0.5,1")!.Turns);
+        Assert.Equal(0, PortalDocumentService.ParseCrop("0.1,0.1,0.5,0.5")!.Turns);
+        var sideways = Picture(1800, 1200, noisy: true);
+        var crop = PortalDocumentService.ParseCrop("0.2,0,0.4,0.9,1");
+        var (content, ext) = PortalDocumentService.Prepare([(sideways, "p.png")], PortalDocumentService.PhotoMaxBytes, true, crop);
+        Assert.Equal(".jpg", ext);
+        using var bitmap = SkiaSharp.SKBitmap.Decode(content);
+        Assert.Equal(7.0 / 9, (double)bitmap.Width / bitmap.Height, 1);
+        Assert.True(bitmap.Width < 250 && bitmap.Height < 250);
+    }
+
+    [Fact]
     public void A_document_stays_under_200_KB_and_a_big_pdf_is_refused()
     {
         var (content, _) = PortalDocumentService.Prepare([(Picture(2400, 1800, noisy: true), "d.png")]);

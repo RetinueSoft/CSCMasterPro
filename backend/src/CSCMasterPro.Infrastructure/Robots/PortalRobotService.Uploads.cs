@@ -106,7 +106,7 @@ public sealed partial class PortalRobotService
             {
                 try
                 {
-                    var chooser = await page.RunAndWaitForFileChooserAsync(async () => await add.ClickAsync(), new() { Timeout = 8000 });
+                    var chooser = await page.RunAndWaitForFileChooserAsync(async () => await add.ClickAsync(), new() { Timeout = 3000 });
                     await chooser.SetFilesAsync(filePath);
                     given = true;
                 }

@@ -142,9 +142,11 @@ public static class ServiceCatalog
             "Certificate for a widow.",
             [],
             [
-                Aadhaar, RationCard, Photo,
+                Aadhaar, Photo,
                 new("husband_death_certificate", "Death certificate", Whose: O.Husband),
-                new("marriage_proof", "Marriage proof", Optional: true, Whose: O.Couple),
+                new("marriage_proof", "Marriage proof", "Marriage registration certificate or any other document proving the marriage", Whose: O.Couple),
+                // e-Sevai's "Other Documents" (optional).
+                new("ration_card", "Family / ration card (smart card)", Optional: true, Whose: O.Family, FrontAndBack: true),
                 SelfDeclaration("not remarried"),
             ]),
 

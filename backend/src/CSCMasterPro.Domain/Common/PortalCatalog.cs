@@ -132,7 +132,7 @@ public enum FormFieldKind
 }
 
 /// How a value is guessed from the application before the operator checks it.
-public enum FormGuess { None, Closest, Gender, Appellation, Relationship, YesNo }
+public enum FormGuess { None, Closest, Gender, Appellation, Relationship, YesNo, Widow }
 
 /// One form field: its name (shared by app and robot), label, where it is (recorded
 /// selector), what fills it (profile keys, the first with a value) and how the value is
@@ -256,17 +256,47 @@ public static class PortalFormMaps
         ],
         "[id='community:submit']");
 
+    /// REV-109 Widow Certificate: tnedistrict eda/common/includePage.xhtml?formId=16 (a GWT form),
+    /// RECORDED from the live form on 2026-12-07. The applicant's identity, contact and address
+    /// come from the CAN (shown for checking, never typed); the operator gives the marital
+    /// status (Widow), community, spouse and the marriage and death details. The two
+    /// addresses (CA_* / PA_*) are the CAN's and are left alone. The dates are typed as dd/MM/yyyy
+    /// (not yet seen filled on the live form). The Relationship list has no id on the form: it is
+    /// found by its recorded choices (Father / Husband / Guardian / Mother).
+    public static readonly PortalFormMap TnWidowCertificate = new("tn.REV-109", "Widow Certificate (REV-109)",
+        "[id='AD_DODID']",
+        [
+            new("appellation", "Appellation", "[id='AD_AppellationID']", FormFieldKind.Select, [], ReadOnly: true),
+            new("appName", "Applicant Name ( to whom certificate is issued)", "[id='AD_ApplicantNameID']", FormFieldKind.Text, [], ReadOnly: true),
+            new("appNameTa", "Applicant Name in Tamil", "[id='AD_ApplicantNameinTamilID']", FormFieldKind.Text, [], ReadOnly: true),
+            new("relation", "Relationship", "select:has(option:text-is('Guardian'))", FormFieldKind.Select, [], ReadOnly: true),
+            new("fatherName", "Father/Guardian Name", "[id='AD_FGNameID']", FormFieldKind.Text, [], ReadOnly: true),
+            new("fatherNameTa", "Father/Guardian Name in Tamil", "[id='AD_FGNameinTamilID']", FormFieldKind.Text, [], ReadOnly: true),
+            new("marital", "Marital Status", "[id='AD_MaritalStatusID']", FormFieldKind.Select, [], true, FormGuess.Widow),
+            new("community", "Community", "[id='AD_CommunityID']", FormFieldKind.Select, [CanonicalKeys.Community], true, FormGuess.Closest),
+            new("religion", "Religion", "[id='AD_ReligionID']", FormFieldKind.Select, [], ReadOnly: true),
+            new("mobile", "Mobile Number", "[id='CD_MobileNoID']", FormFieldKind.Text, [], ReadOnly: true),
+            new("email", "Email Id", "[id='CD_EmailID']", FormFieldKind.Text, [], ReadOnly: true),
+            new("spouseName", "Spouse's Name", "[id='AD_SpouseNameID']", FormFieldKind.Text, [CanonicalKeys.SpouseNameEn], true),
+            new("spouseNameTa", "Spouses Name In Tamil", "[id='AD_SpouseNameinTamilID']", FormFieldKind.Text, [], true),
+            new("marriageDate", "Date of Marriage", "DateofMarriageId", FormFieldKind.Date, []),
+            new("deathDate", "Date Of Death", "AD_DODID", FormFieldKind.Date, [], true),
+            new("deathCertNo", "Death certificate No.", "[id='AD_DeathCertificateNoID']", FormFieldKind.Text, [], true),
+        ],
+        "[id='btnSubmit']");
+
     /// Service application forms by service code (the robot fills the one for the open service).
     public static readonly IReadOnlyDictionary<string, PortalFormMap> ServiceForms = new Dictionary<string, PortalFormMap>
     {
         ["REV-101"] = TnCommunityCertificate,
+        ["REV-109"] = TnWidowCertificate,
     };
 }
 
 /// One e-Sevai document type on the upload page and what fills it: the application's upload
 /// slots (the first one uploaded is used; front and back are joined into one picture) and
 /// where its Document No. comes from (profile keys; else Fixed).
-public record PortalUploadDoc(string PortalText, string[] Slots, string[] NumberKeys, string? Fixed = null);
+public record PortalUploadDoc(string PortalText, string[] Slots, string[] NumberKeys, string? Fixed = null, bool Optional = false);
 
 /// The e-Sevai document upload page (tnedistrict uploadDocs.xhtml), RECORDED on 2026-12-06,
 /// with the steps the shop's earlier automation (JayamCSC) used for the RichFaces uploader.
@@ -294,6 +324,21 @@ public static class PortalUploadMaps
             new("Any Address Proof", ["aadhaar", "ration_card"], [CanonicalKeys.AadhaarNumber, CanonicalKeys.RationCardNo]),
             new("Community Certificate", ["parent_community_certificate", "school_record"], [CanonicalKeys.CommunityCertificateNo], "1"),
             new("Self-Declaration", ["self_declaration"], [], "1"),
+        ],
+        // REV-109 Widow Certificate: e-Sevai's List of Documents (seen 2026-12-07): 1 Photo, 2 Any Address
+        // Proof, 3 Death Certificate of Husband, 4 Marriage Registration certificate or any other
+        // document proving marriage, 5 Self Declaration of Applicant, 6 Other Documents (optional).
+        // The robot reads the real list on the page, and says which type it could not find.
+        // Document numbers come from the page's serial numbers, as for REV-101.
+        ["REV-109"] =
+        [
+            new("Photo", ["photo"], [], "1"),
+            new("Any Address Proof", ["aadhaar"], [CanonicalKeys.AadhaarNumber]),
+            new("Death Certificate", ["husband_death_certificate"], [], "1"),
+            new("Marriage Registration", ["marriage_proof"], [], "1"),
+            new("Self", ["self_declaration"], [], "1"),
+            // "Other Documents" (optional on e-Sevai): the ration card, front and back joined.
+            new("Other Documents", ["ration_card"], [CanonicalKeys.RationCardNo], "1", Optional: true),
         ],
     };
 }

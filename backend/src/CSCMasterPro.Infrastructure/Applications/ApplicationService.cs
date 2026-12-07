@@ -312,6 +312,18 @@ public class ApplicationService(
         if (doc is null) return OperationResult<ApplicationDto>.NotFound("Upload not found.");
         if (await db.CustomerDocuments.AnyAsync(c => c.Id == doc.CustomerDocumentId && c.LocalPath != null && c.StoredFileName == "", ct))
             return OperationResult<ApplicationDto>.Invalid("This image is on the shop PC: open it there, turn it and press Read again in the agent window.");
+        if (IsPictureOnly(doc.DocumentKey))
+        {
+            // A photo or signature is only turned and stored that way (nothing to read).
+            var turnedOk = await intake.TurnAsync(doc.CustomerDocumentId, quarterTurns, ct);
+            if (turnedOk.Status != ResultStatus.Success) return OperationResult<ApplicationDto>.Invalid(turnedOk.Error ?? "Could not turn the picture.");
+            var photoJob = await db.Jobs.FirstAsync(j => j.Id == id, ct);
+            photoJob.UpdatedAt = DateTimeOffset.UtcNow;
+            await db.SaveChangesAsync(ct);
+            if (await db.CustomerDocuments.FirstOrDefaultAsync(c => c.Id == doc.CustomerDocumentId, ct) is { } turnedPhoto)
+                await CopyToFolderAsync(photoJob, doc.DocumentKey, doc.Side, turnedPhoto, ct);
+            return await GetAsync(id, ct);
+        }
         var scan = await intake.RereadAsync(doc.CustomerDocumentId, quarterTurns, ExpectedCard(doc.DocumentKey), ct);
         if (scan.Status != ResultStatus.Success) return Fail<ApplicationDto>(scan);
 

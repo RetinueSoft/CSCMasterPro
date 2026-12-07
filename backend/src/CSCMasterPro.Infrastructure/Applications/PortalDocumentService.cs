@@ -24,14 +24,16 @@ public class PortalDocumentService(
     public static bool IsPhoto(string portalText) => portalText.StartsWith("Photo", StringComparison.OrdinalIgnoreCase);
 
     /// The photo's frame as fractions of the picture (left, top, width, height); 35 : 45 in shape.
-    public record PhotoCrop(double X, double Y, double W, double H);
+    /// Turns: quarter turns clockwise the operator gave the picture before placing the frame.
+    public record PhotoCrop(double X, double Y, double W, double H, int Turns = 0);
 
     public static PhotoCrop? ParseCrop(string? text)
     {
         var p = (text ?? "").Split(',');
-        if (p.Length != 4 || !p.All(v => double.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))) return null;
+        if (p.Length is not (4 or 5) || !p.All(v => double.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))) return null;
         var v = p.Select(x => double.Parse(x, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
-        return v[2] > 0.02 && v[3] > 0.02 ? new PhotoCrop(v[0], v[1], v[2], v[3]) : null;
+        var turns = v.Length == 5 ? (((int)Math.Round(v[4]) % 4) + 4) % 4 : 0;
+        return v[2] > 0.02 && v[3] > 0.02 ? new PhotoCrop(v[0], v[1], v[2], v[3], turns) : null;
     }
 
     public async Task<OperationResult<PortalDocumentsDto>> PlanAsync(Guid applicationId, Guid userId, CancellationToken ct)
@@ -67,6 +69,7 @@ public class PortalDocumentService(
                 var at = types.FindIndex(c => c.StartsWith(doc.PortalText, StringComparison.OrdinalIgnoreCase));
                 if (at >= 0) serial = (at + 1).ToString();
             }
+            if (doc.Optional && uploads.Count == 0 && !uploaded) continue;   // optional and not given: nothing to do
             var number = serial ?? doc.NumberKeys.Select(k => values.GetValueOrDefault(k)).FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))?.Replace(" ", "")
                          ?? doc.Fixed;
             rows.Add(new PortalDocumentRow(doc.PortalText, slot, [.. uploads.Select(u => u.Id)],
@@ -151,7 +154,7 @@ public class PortalDocumentService(
         if (files.Count == 0) return OperationResult<(byte[], string)>.NotFound("The file is missing on this PC.");
         var photo = portalText is not null && IsPhoto(portalText);
         var (content, ext) = raw
-            ? Prepare(files, 1200 * 1024, false, null, maxWidth: 1200)
+            ? Prepare(files, 1500 * 1024, false, null, maxWidth: 2000)
             : Prepare(files, photo ? PhotoMaxBytes : DocumentMaxBytes, photo, ParseCrop(crop));
         return content is null
             ? OperationResult<(byte[], string)>.Invalid(ext)
@@ -178,7 +181,16 @@ public class PortalDocumentService(
         try
         {
             if (pictures.Any(p => p is null)) return (null, "a file is not a picture or PDF e-Sevai can take.");
-            if (photo) return PreparePhoto(pictures[0]!, maxBytes, crop);
+            if (photo)
+            {
+                // The operator's own turn of the picture comes before the frame is placed.
+                if (crop is { Turns: > 0 })
+                {
+                    using var turned = ImageTools.Rotate(pictures[0]!, 90 * crop.Turns);
+                    return PreparePhoto(turned, maxBytes, crop);
+                }
+                return PreparePhoto(pictures[0]!, maxBytes, crop);
+            }
             var width = Math.Min(maxWidth, pictures.Max(p => p!.Width));
             var scaled = pictures.Select(p => (Bitmap: p!, Height: (int)Math.Round(p!.Height * (double)width / p.Width))).ToList();
             using var joined = new SKBitmap(width, scaled.Sum(s => s.Height));

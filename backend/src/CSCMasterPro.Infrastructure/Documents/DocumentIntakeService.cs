@@ -90,6 +90,28 @@ public partial class DocumentIntakeService(
         return OperationResult<ScanResult>.Success(ToScanResult(document.Id, read));
     }
 
+    /// A photo or signature turned upright by the operator (quarter turns clockwise, as shown):
+    /// the stored picture is replaced by the turned one. Nothing is read from it.
+    public async Task<OperationResult> TurnAsync(Guid documentId, int quarterTurns, CancellationToken ct)
+    {
+        var doc = await db.CustomerDocuments.FirstOrDefaultAsync(d => d.Id == documentId, ct);
+        if (doc is null) return OperationResult.NotFound("Document not found.");
+        if (doc.ContentType == "application/pdf") return OperationResult.Invalid("A PDF cannot be turned here.");
+        var turns = ((quarterTurns % 4) + 4) % 4;
+        if (turns == 0) return OperationResult.Success();
+        var bytes = await store.ReadFileAsync(doc.StoredFileName, ct);
+        if (bytes is null) return OperationResult.NotFound("The file is missing on this PC.");
+        var image = ImageTools.Load(bytes, applyExif: false);   // the pixels as the viewer showed them
+        if (image is null) return OperationResult.Invalid("This file is not a picture that can be turned.");
+        using var turned = ImageTools.Rotate(image, turns * 90);   // disposes the original
+        var newName = await store.SaveFileAsync(CardReader.EncodeJpeg(turned), ct);
+        store.DeleteFile(doc.StoredFileName);
+        doc.StoredFileName = newName;
+        doc.ContentType = "image/jpeg";
+        await db.SaveChangesAsync(ct);
+        return OperationResult.Success();
+    }
+
     /// The operator turned the picture upright (quarter turns clockwise, as shown) and asked
     /// to read it again: the stored picture is replaced by the turned one and read again.
     public async Task<OperationResult<ScanResult>> RereadAsync(

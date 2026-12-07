@@ -560,6 +560,58 @@ public class PortalRobotTests : IAsyncLifetime
         Assert.True(File.Exists(Path.Combine(_dir, "form-upload.txt")));          // recorded for the next step
     }
 
+    // Shaped like the recorded REV-109 form (eda includePage.xhtml, ids as recorded; the
+    // Relationship list has no id).
+    private const string WidowPage = """
+        <html><head><title>Widow</title></head><body><h1>Widow Certificate</h1>
+        <select id="AD_AppellationID"><option></option><option>Dr</option><option>Smt.</option><option selected>Tmt.</option></select>
+        <input id="AD_ApplicantNameID" value="Lakshmi" />
+        <select><option></option><option selected>Father</option><option>Husband</option><option>Guardian</option><option>Mother</option></select>
+        <input id="AD_FGNameID" value="Raman" />
+        <select id="AD_MaritalStatusID"><option></option><option selected>Married</option><option>Widow</option></select>
+        <select id="AD_CommunityID"><option></option><option>BC</option><option>MBC</option></select>
+        <input id="AD_SpouseNameID" /><input id="AD_SpouseNameinTamilID" />
+        <input id="DateofMarriageId" /><input id="AD_DODID" /><input id="AD_DeathCertificateNoID" />
+        <button id="btnSubmit" onclick="location.href='upload.html'">Submit</button>
+        </body></html>
+        """;
+
+    [Fact]
+    public async Task Rev109_form_is_read_filled_and_submitted_on_the_operators_word()
+    {
+        File.WriteAllText(Path.Combine(_dir, "widow.html"), WidowPage);
+        File.WriteAllText(Path.Combine(_dir, "upload.html"), "<html><head><title>Upload</title></head><body><h1>Upload Documents</h1></body></html>");
+        await _robot.RunLoginAsync("tn.esevai", LocalMap(), Creds, default);
+        await _robot.SubmitCaptchaAsync("tn.esevai", "GOOD", default);
+        await _robot.OpenServiceAsync("tn.esevai", "REV-103", "Income Certificate", default);
+        await _robot.Page!.GotoAsync(new Uri(Path.Combine(_dir, "widow.html")).AbsoluteUri);
+        var map = PortalFormMaps.ServiceForms["REV-109"];
+
+        Assert.True(await _robot.IsFormOpenAsync(map));
+        var form = (await _robot.OpenServiceFormAsync(map,
+            new Dictionary<string, string> { ["community"] = "MBC", [CanonicalKeys.SpouseNameEn] = "Murugan" }, null, default)).Value!;
+        var f = form.Fields.ToDictionary(x => x.Name);
+        Assert.Equal(("Lakshmi", "Raman"), (f["appName"].Value, f["fatherName"].Value));
+        Assert.True(f["appName"].ReadOnly);
+        Assert.Equal("Father", f["relation"].Value);   // found by its choices: the list has no id
+        Assert.Contains("Widow", f["marital"].Options!.Select(o => o.Text));
+        Assert.Equal("Murugan", f["spouseName"].Value);
+
+        var filled = (await _robot.FillServiceFormAsync(map, new Dictionary<string, string>
+        {
+            ["marital"] = "Widow", ["community"] = "MBC", ["spouseName"] = "Murugan", ["spouseNameTa"] = "முருகன்",
+            ["marriageDate"] = "2010-05-12", ["deathDate"] = "2024-03-09", ["deathCertNo"] = "D-123",
+        }, default)).Value!;
+        Assert.Equal("submit", filled.Stage);
+        Assert.Equal("Widow", await _robot.Page.Locator("[id='AD_MaritalStatusID'] option:checked").InnerTextAsync());
+        Assert.Equal("09/03/2024", await _robot.Page.InputValueAsync("[id='AD_DODID']"));
+        Assert.Equal("12/05/2010", await _robot.Page.InputValueAsync("[id='DateofMarriageId']"));
+        Assert.Equal("D-123", await _robot.Page.InputValueAsync("[id='AD_DeathCertificateNoID']"));
+
+        var done = (await _robot.SubmitServiceFormAsync(map, default)).Value!;
+        Assert.Equal("done", done.Stage);
+    }
+
     // Shaped like the recorded uploadDocs.xhtml: document type list, document number, a hidden
     // RichFaces file box whose Upload button appears once a file is given, the list of
     // uploaded documents, and the error line ss:msg2.

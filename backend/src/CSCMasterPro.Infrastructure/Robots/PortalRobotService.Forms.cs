@@ -578,7 +578,7 @@ public sealed partial class PortalRobotService
 
     /// Is the field on the portal's form at all (shown or not yet shown)?
     private static async Task<bool> OnPageAsync(IPage page, FormField f) =>
-        await page.Locator(f.Kind == FormFieldKind.Date ? $"[id='{f.Selector}InputDate']" : f.Selector).CountAsync() > 0;
+        await page.Locator(f.Kind == FormFieldKind.Date ? $"[id='{f.Selector}InputDate'], [id='{f.Selector}']" : f.Selector).CountAsync() > 0;
 
     private static string KindName(FormFieldKind kind) => kind switch
     {
@@ -609,6 +609,7 @@ public sealed partial class PortalRobotService
             FormGuess.Relationship => profile.ContainsKey(CanonicalKeys.SpouseNameEn) ? Option(options, "Husband")
                 : profile.ContainsKey(CanonicalKeys.FatherNameEn) || profile.ContainsKey(CanonicalKeys.FatherOrHusbandEn) && gender.StartsWith('M') ? Option(options, "Father")
                 : null,
+            FormGuess.Widow => Option(options, "Widow"),
             FormGuess.Closest => values.Count > 0 ? BestOption(options, values) : null,
             // An answer "yes" / "no" (e.g. "Does a parent have a certificate?") picks Yes / No.
             FormGuess.YesNo => values.Count > 0 ? Option(options, values[0].StartsWith('y') || values[0].StartsWith('Y') ? "Yes" : "No") : null,

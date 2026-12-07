@@ -1162,6 +1162,29 @@ class _PortalDocumentsCardState extends ConsumerState<_PortalDocumentsCard> {
                   ),
                 ]),
               ),
+            // Documents asked for only now (the signed self declaration): upload or replace here.
+            for (final s in widget.application.slots.where((s) => s.stage == 'before_payment'))
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(children: [
+                  Icon(s.upload != null ? Icons.check_circle : Icons.draw_outlined, color: s.upload != null ? Colors.green : null),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text('${s.name}${s.upload != null ? ' - ${s.upload!.fileName}' : ' - not uploaded yet'}',
+                        style: const TextStyle(fontSize: 13)),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: _working
+                        ? null
+                        : () async {
+                            await widget.onUpload(s);
+                            if (mounted) _check();
+                          },
+                    icon: const Icon(Icons.upload, size: 18),
+                    label: Text(s.upload != null ? 'Replace' : 'Upload'),
+                  ),
+                ]),
+              ),
             const SizedBox(height: 8),
             Row(mainAxisAlignment: MainAxisAlignment.end, children: [
               if (pending.isNotEmpty)
@@ -1238,6 +1261,11 @@ class _CheckDialogState extends ConsumerState<_CheckDialog> {
   String? _shownAadhaar;
 
   bool get _isAadhaar => widget.slot.documentKey.toLowerCase().contains('aadhaar');
+  bool get _pictureOnly {
+    final k = widget.slot.documentKey.toLowerCase();
+    return k.contains('photo') || k.contains('signature');
+  }
+
   bool get _isRation => widget.slot.documentKey.toLowerCase().contains('ration');
 
   @override
@@ -1276,6 +1304,10 @@ class _CheckDialogState extends ConsumerState<_CheckDialog> {
   Future<void> _save() async {
     setState(() => (_saving = true, _errors = {}));
     try {
+      // A photo or signature is not read: a turn is simply kept with Save.
+      if (_turns != 0 && widget.image != null && _pictureOnly) {
+        await ref.read(applicationRepositoryProvider).reread(widget.applicationId, widget.slot.upload!.id, _turns);
+      }
       final typed = _fullAadhaar.text.replaceAll(' ', '');
       final app = await ref.read(applicationRepositoryProvider).correctFields(
           widget.applicationId, widget.slot.upload!.id, {for (final e in _values.entries) e.key: e.value.text},
@@ -1478,12 +1510,17 @@ class _CheckDialogState extends ConsumerState<_CheckDialog> {
               if (widget.image != null) ...[
                 Expanded(
                   child: Text(
-                    _turns == 0
-                        ? 'Picture sideways? Turn it upright with ↺ ↻, then Read again.'
-                        : 'Turned ${_turns * 90}°. Read again to read it this way (typed details are kept).',
+                    _pictureOnly
+                        ? (_turns == 0
+                            ? 'Picture sideways? Turn it upright with ↺ ↻, then Save corrections.'
+                            : 'Turned ${_turns * 90}°. Save corrections keeps the picture turned.')
+                        : (_turns == 0
+                            ? 'Picture sideways? Turn it upright with ↺ ↻, then Read again.'
+                            : 'Turned ${_turns * 90}°. Read again to read it this way (typed details are kept).'),
                     style: const TextStyle(fontSize: 12),
                   ),
                 ),
+                if (!_pictureOnly)
                 OutlinedButton.icon(
                   onPressed: _saving ? null : _readAgain,
                   icon: const Icon(Icons.document_scanner_outlined, size: 18),
