@@ -125,6 +125,8 @@ public class PortalDocumentService(
         }
         await db.SaveChangesAsync(ct);
         var plan = await PlanAsync(applicationId, userId, ct);
+        if (plan.Status == ResultStatus.Success && plan.Value!.Rows.Count > 0 && plan.Value.Rows.All(x => x.Uploaded))
+            await applications.AdvanceStageAsync(applicationId, PortalStage.DocumentsUploaded, ct);
         // The operator pressed "Upload and go to payment": once every document is on e-Sevai
         // the robot opens e-Sevai's payment page. Paying there stays with the operator.
         if (r.GoToPayment && plan.Status == ResultStatus.Success)
@@ -156,7 +158,10 @@ public class PortalDocumentService(
         db.Audit(userId, "portal.paid_cash", note: $"application {applicationId}: {paid.Value.Message}");
         await db.SaveChangesAsync(ct);
         if (!paid.Value.Message.StartsWith("e-Sevai says", StringComparison.Ordinal))
+        {
             await applications.AdvanceAsync(applicationId, JobStatus.Submitted, ct);
+            await applications.AdvanceStageAsync(applicationId, PortalStage.PaymentMade, ct);
+        }
         return paid;
     }
 

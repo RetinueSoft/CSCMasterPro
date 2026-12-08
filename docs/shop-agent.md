@@ -37,7 +37,10 @@ Server address: `http://localhost:5080`.
 
 ## Installing on a shop PC
 
-`deploy/publish-agent.ps1` builds `dist/CSCMasterPro.Agent-<version>.zip`: a self-contained folder
-with `CSCMasterPro.Agent.exe` and `tessdata`. Unzip it on the PC, pair it with the server address
-(`https://<server-ip>:8088` on the VPS) and add a shortcut to the Windows Startup folder. No admin
-rights, IIS or .NET install are needed. Steps: `docs/deploy-vps.md`, "Shop Agent on each shop PC".
+An admin downloads `CSCMasterPro.Agent-Setup.exe` from **Config > Storage** (built by GitHub on every
+agent change, `.github/workflows/agent-installer.yml`) and runs it on the PC: it asks for the install
+folder and the installer key (`https://server#key`, shown by Create agent key), then installs per user
+(no admin rights), adds itself to the Startup folder and the Start menu, and starts in the tray. The
+same exe is the agent: `Installer.cs` / `InstallForm.cs` run when its name contains "setup" (or with
+`--install`); `--uninstall` is the Settings > Apps entry. Steps and relaunching:
+`docs/deploy-vps.md`, "Shop Agent on each shop PC".

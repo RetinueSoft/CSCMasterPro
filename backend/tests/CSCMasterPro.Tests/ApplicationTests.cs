@@ -109,9 +109,32 @@ public class ApplicationTests : IDisposable
         var completed = await apps.CompleteDocumentsAsync(a.Id, _host.UserId, default);
         Assert.True(completed.Value!.DocumentsCompleted);
 
+        // The e-Sevai status: moved on by the steps, set by hand, Complete once printed (then fixed).
+        Assert.Equal(PortalStage.None, completed.Value!.PortalStage);
+        await apps.SaveCanAsync(a.Id, "1330000000999", default);
+        Assert.Equal(PortalStage.CanRegistered, (await apps.GetAsync(a.Id, default)).Value!.PortalStage);
+        Assert.Equal(ResultStatus.ValidationFailed, (await apps.PrintedAsync(a.Id, _host.UserId, default)).Status);   // not paid yet
+        await apps.AdvanceStageAsync(a.Id, PortalStage.ServiceApplied, default);
+        await apps.AdvanceStageAsync(a.Id, PortalStage.CanRegistered, default);   // never back by itself
+        Assert.Equal(PortalStage.ServiceApplied, (await apps.GetAsync(a.Id, default)).Value!.PortalStage);
+        var byHand = await apps.SetStageAsync(a.Id, new SetStageRequest(PortalStage.PaymentMade, "paid on e-Sevai by hand"), _host.UserId, default);
+        Assert.Equal(PortalStage.PaymentMade, byHand.Value!.PortalStage);
+        Assert.Equal(PortalStage.Complete, (await apps.PrintedAsync(a.Id, _host.UserId, default)).Value!.PortalStage);
+        Assert.Equal(ResultStatus.ValidationFailed,
+            (await apps.SetStageAsync(a.Id, new SetStageRequest(PortalStage.ServiceApplied, null), _host.UserId, default)).Status);
+
         var removed = await apps.RemoveAsync(a.Id, "photo", DocumentSide.Single, default);
         Assert.Equal(JobStatus.Draft, removed.Value!.Status);
         Assert.Equal(filesBefore - 1, Directory.GetFiles(Path.Combine(_host.Root, "documents")).Length);
+
+        // Deleted (after the app's two confirmations): gone from the database; on a shop PC the
+        // pictures are kept (only the VPS server deletes its own copies).
+        var filesKept = Directory.GetFiles(Path.Combine(_host.Root, "documents")).Length;
+        Assert.Equal(ResultStatus.Success, (await apps.DeleteAsync(a.Id, _host.UserId, default)).Status);
+        Assert.Equal(ResultStatus.NotFound, (await apps.GetAsync(a.Id, default)).Status);
+        Assert.Empty(await db.JobDocuments.Where(d => d.JobId == a.Id).ToListAsync());
+        Assert.Equal(filesKept, Directory.GetFiles(Path.Combine(_host.Root, "documents")).Length);
+        Assert.Contains(await db.AuditEntries.ToListAsync(), e => e.Action == "application.deleted");
     }
 
     [Fact]

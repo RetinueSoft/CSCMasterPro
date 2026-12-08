@@ -158,6 +158,17 @@ class ApplicationRepository {
           data: FormData.fromMap({'file': MultipartFile.fromBytes(bytes, filename: fileName)})),
       (data) => Application.fromJson(data));
 
+  /// Deletes the application with its uploads (after the operator confirmed twice).
+  Future<void> deleteApplication(String id) => _api.call((d) => d.delete('/api/applications/$id'), (_) {});
+
+  /// The e-Sevai status set by hand (a step done outside the app); [note] says why.
+  Future<Application> setStage(String id, String stage, String note) => _api.call(
+      (d) => d.put('/api/applications/$id/stage', data: {'stage': stage, 'note': note}), (data) => Application.fromJson(data));
+
+  /// The acknowledgement after payment was printed: the application is Complete.
+  Future<Application> printed(String id) => _api.call(
+      (d) => d.post('/api/applications/$id/stage/printed'), (data) => Application.fromJson(data));
+
   /// Step 1 done: all documents uploaded and checked; the operator pressed Complete.
   Future<Application> completeDocuments(String id) => _api.call(
       (d) => d.post('/api/applications/$id/documents/complete'), (data) => Application.fromJson(data));

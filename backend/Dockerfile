@@ -22,6 +22,9 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /app/publish .
+# The Shop Agent installer admins download on Config > Storage (put here by the GitHub build;
+# a local build without it still works, the page then says it is not on this server yet).
+COPY backend/src/CSCMasterPro.Api/agent-installer/ /app/agent-installer/
 # /app/data holds the encryption keys and files: a volume (docker-compose.yml), backed up with the database.
 RUN mkdir -p /app/data
 ENV ASPNETCORE_URLS=http://+:8080

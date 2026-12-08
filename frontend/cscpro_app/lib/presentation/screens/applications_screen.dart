@@ -3,8 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../application/providers.dart';
-import '../../core_engine/models.dart';
 import '../widgets/common.dart';
+import '../widgets/stage_chip.dart';
 
 /// Recent applications, to continue uploading or (next) fill the portal.
 class ApplicationsScreen extends ConsumerWidget {
@@ -26,10 +26,14 @@ class ApplicationsScreen extends ConsumerWidget {
                     for (final a in list)
                       ListTile(
                         leading: SizedBox(width: 72, child: Text(a.serviceCode, style: const TextStyle(fontWeight: FontWeight.w600))),
-                        title: Text(a.serviceName),
-                        subtitle: Text('${applicationStatusLabel(a.status)}  ·  ${a.requiredUploaded} of ${a.requiredSlots} uploads  ·  '
+                        title: Text(a.applicantName == null ? a.serviceName : '${a.serviceName}  ·  ${a.applicantName}'),
+                        subtitle: Text('${a.requiredUploaded} of ${a.requiredSlots} uploads  ·  '
                             'started ${a.createdAt.day.toString().padLeft(2, '0')}/${a.createdAt.month.toString().padLeft(2, '0')}/${a.createdAt.year}'),
-                        trailing: const Icon(Icons.chevron_right),
+                        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                          StageChip(stage: a.portalStage),
+                          const SizedBox(width: 8),
+                          const Icon(Icons.chevron_right),
+                        ]),
                         onTap: () => context.push('/applications/${a.id}').then((_) => ref.invalidate(applicationListProvider)),
                       ),
                   ]),

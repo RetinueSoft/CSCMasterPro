@@ -16,6 +16,7 @@ import '../widgets/scan_split_dialog.dart';
 import '../widgets/search_select.dart';
 import '../widgets/tamil_text_field.dart';
 import '../widgets/crop_dialog.dart';
+import '../widgets/stage_chip.dart';
 import 'can_registration_dialog.dart';
 
 /// One application: upload each needed document into its slot (grouped by whose
@@ -86,6 +87,108 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
       if (mounted) setState(() => _busy.remove(_slotId(slot)));
     }
   }
+
+  /// Deletes this application after two confirmations: first what is deleted, then typing DELETE.
+  Future<void> _delete(Application a) async {
+    final uploads = a.slots.where((s) => s.upload != null).length;
+    final first = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        icon: Icon(Icons.warning_amber_rounded, color: Theme.of(c).colorScheme.error, size: 36),
+        title: const Text('Delete this application?'),
+        content: Text('${a.serviceCode} ${a.serviceName}\n'
+            'Status: ${portalStageLabel(a.portalStage)}${a.canNumber == null ? '' : '  ·  CAN ${a.canNumber}'}\n\n'
+            'It is removed from the app with its $uploads upload(s). The pictures on this PC (the application folder '
+            'and the Shop Agent folder) are kept. Nothing is changed on e-Sevai.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Theme.of(c).colorScheme.error),
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('Continue'),
+          ),
+        ],
+      ),
+    );
+    if (first != true || !mounted) return;
+    final typed = TextEditingController();
+    final second = await showDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, set) => AlertDialog(
+          title: const Text('Are you sure?'),
+          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('This cannot be undone. Type DELETE to confirm.'),
+            const SizedBox(height: 12),
+            TextField(controller: typed, autofocus: true, onChanged: (_) => set(() {}), decoration: const InputDecoration(labelText: 'Type DELETE')),
+          ]),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Theme.of(c).colorScheme.error),
+              onPressed: typed.text.trim() == 'DELETE' ? () => Navigator.pop(c, true) : null,
+              child: const Text('Delete application'),
+            ),
+          ],
+        ),
+      ),
+    );
+    typed.dispose();
+    if (second != true || !mounted) return;
+    try {
+      await ref.read(applicationRepositoryProvider).deleteApplication(a.id);
+      if (!mounted) return;
+      showMessage(context, 'Application deleted.');
+      Navigator.of(context).pop();
+    } on ApiException catch (e) {
+      if (mounted) showMessage(context, e.message, error: true);
+    }
+  }
+
+  /// The operator sets the e-Sevai status by hand (a step was done on e-Sevai outside the app).
+  Future<void> _setStage(Application a) async {
+    var stage = a.portalStage;
+    final note = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, set) => AlertDialog(
+          title: const Text('Update status'),
+          content: SizedBox(
+            width: 420,
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text('Use this when a step was done on e-Sevai by hand, or the app missed it.'),
+              const SizedBox(height: 12),
+              RadioGroup<String>(
+                groupValue: stage,
+                onChanged: (v) => set(() => stage = v ?? stage),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  for (final s in portalStages)
+                    RadioListTile<String>(dense: true, contentPadding: EdgeInsets.zero, value: s, title: Text(portalStageLabel(s))),
+                ]),
+              ),
+              TextField(controller: note, decoration: const InputDecoration(labelText: 'Why (recorded)')),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Save')),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !mounted || stage == a.portalStage) return;
+    try {
+      final updated = await ref.read(applicationRepositoryProvider).setStage(a.id, stage, note.text.trim());
+      if (mounted) setState(() => _app = updated);
+    } on ApiException catch (e) {
+      if (mounted) showMessage(context, e.message, error: true);
+    }
+  }
+
+  /// Checks the application's status on e-Sevai (what the robot does there is to be decided).
+  void _checkStatus(Application a) =>
+      showMessage(context, 'Status check on e-Sevai is not set up yet: tell us what the robot should look at.');
 
   /// Step 1 done: the step folds and the e-Sevai login opens.
   Future<void> _completeDocuments(Application a) async {
@@ -220,7 +323,21 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
   Widget build(BuildContext context) {
     final a = _app;
     return Scaffold(
-      appBar: AppBar(title: Text(a == null ? 'Application' : '${a.serviceCode}  ${a.serviceName}')),
+      appBar: AppBar(
+        title: Text(a == null ? 'Application' : '${a.serviceCode}  ${a.serviceName}'),
+        actions: [
+          if (a != null)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: TextButton.icon(
+                style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+                onPressed: () => _delete(a),
+                icon: const Icon(Icons.delete_outline),
+                label: const Text('Delete'),
+              ),
+            ),
+        ],
+      ),
       body: _error != null
           ? ErrorView(message: _error!, onRetry: _load)
           : a == null
@@ -240,7 +357,24 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
           child: Row(children: [
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(applicationStatusLabel(a.status), style: theme.textTheme.titleMedium),
+                Wrap(spacing: 8, runSpacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                  StageChip(stage: a.portalStage),
+                  // A step done outside the app (or missed by it): set the status by hand.
+                  if (a.portalStage != 'Complete')
+                    TextButton.icon(
+                      onPressed: () => _setStage(a),
+                      icon: const Icon(Icons.edit_outlined, size: 16),
+                      label: const Text('Update status'),
+                    ),
+                  if (a.portalStage == 'PaymentMade' || a.portalStage == 'Complete')
+                    OutlinedButton.icon(
+                      onPressed: () => _checkStatus(a),
+                      icon: const Icon(Icons.travel_explore, size: 16),
+                      label: const Text('Check status on e-Sevai'),
+                    ),
+                ]),
+                const SizedBox(height: 6),
+                Text(applicationStatusLabel(a.status), style: theme.textTheme.bodySmall),
                 const SizedBox(height: 6),
                 LinearProgressIndicator(value: a.requiredSlots == 0 ? 1 : a.requiredUploaded / a.requiredSlots),
                 const SizedBox(height: 6),
@@ -1253,7 +1387,17 @@ class _PortalDocumentsCardState extends ConsumerState<_PortalDocumentsCard> {
                 child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
                   TextButton(onPressed: () => Navigator.pop(c), child: const Text('Close')),
                   const SizedBox(width: 8),
-                  FilledButton.icon(onPressed: () => printImage(receipt), icon: const Icon(Icons.print), label: const Text('Print')),
+                  FilledButton.icon(
+                    onPressed: () async {
+                      printImage(receipt);
+                      // Printed: the application is Complete.
+                      try {
+                        await ref.read(applicationRepositoryProvider).printed(widget.application.id);
+                      } on ApiException catch (_) {/* not paid (e-Sevai said no): stays as it is */}
+                    },
+                    icon: const Icon(Icons.print),
+                    label: const Text('Print'),
+                  ),
                 ]),
               ),
             ]),

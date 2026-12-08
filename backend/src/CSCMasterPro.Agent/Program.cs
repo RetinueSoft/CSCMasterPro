@@ -7,8 +7,28 @@ namespace CSCMasterPro.Agent;
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        // Settings > Apps > Uninstall, and the downloaded installer (CSCMasterPro.Agent-Setup.exe).
+        if (args.Contains("--uninstall"))
+        {
+            ApplicationConfiguration.Initialize();
+            InstallForm.RunUninstall(quiet: args.Contains("--quiet"));
+            return;
+        }
+        if (args.Contains("--install") || Installer.IsSetupFile(Environment.ProcessPath))
+        {
+            if (args.Contains("--quiet"))
+            {
+                Environment.ExitCode = InstallForm.RunQuiet(args);
+                return;
+            }
+            ApplicationConfiguration.Initialize();
+            using var install = new InstallForm();
+            install.ShowDialog();
+            return;
+        }
+
         using var single = new Mutex(true, @"Local\CSCMasterPro.Agent", out var first);
         if (!first)
         {

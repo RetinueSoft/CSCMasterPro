@@ -89,4 +89,8 @@ public class StorageOptions
     /// Folder for the plain copies of application uploads (one folder per application);
     /// empty: {Root}/applications. A relative path is taken from Root.
     public string ApplicationsFolder { get; set; } = "";
+    /// When an application is deleted, delete this server's own copies of its pictures too (the
+    /// stored files and the application folder). On for the VPS server; off on a shop PC, where the
+    /// pictures are kept (deleting an application only removes it from the database).
+    public bool DeleteFilesWithApplication { get; set; }
 }

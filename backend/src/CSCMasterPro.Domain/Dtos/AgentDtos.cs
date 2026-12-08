@@ -29,3 +29,6 @@ public record AgentStatus(bool Online, string? MachineName, string? Folder, bool
 public record AgentKeyResponse(string Key);
 
 public record SetAgentFolderRequest(string Folder);
+
+/// The Shop Agent installer the server offers on Config > Storage (deploy/build-agent-installer.ps1).
+public record AgentInstallerInfo(bool Available, string FileName, string? Version, long SizeBytes);

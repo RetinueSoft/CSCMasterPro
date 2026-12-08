@@ -73,6 +73,11 @@ builder.Services.AddSignalR(o => o.MaximumReceiveMessageSize = 1024 * 1024);
 builder.Services.AddSingleton<AgentConnections>();
 builder.Services.AddSingleton<IShopAgent, ShopAgentGateway>();
 builder.Services.AddScoped<AgentKeys>();
+// The Shop Agent installer offered on Config > Storage (folder relative to the API's own folder).
+var agentInstaller = builder.Configuration.GetSection("Agent:Installer").Get<AgentInstallerOptions>() ?? new AgentInstallerOptions();
+agentInstaller.Folder = Path.GetFullPath(agentInstaller.Folder, builder.Environment.ContentRootPath);
+builder.Services.AddSingleton(agentInstaller);
+builder.Services.AddSingleton<AgentInstaller>();
 
 // Portal robot: a visible Edge window on this PC; its profile (portal session cookies) is under the data folder.
 var robotOptions = builder.Configuration.GetSection("Robot").Get<PortalRobotOptions>() ?? new PortalRobotOptions();

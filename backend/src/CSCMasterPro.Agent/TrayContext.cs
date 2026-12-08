@@ -13,6 +13,8 @@ public sealed class TrayContext : ApplicationContext, IAgentUi
     private readonly ToolStripMenuItem _stateItem;
     private readonly Control _ui = new();   // marshals server calls onto the UI thread
     private AgentConnection _connection = null!;
+    private readonly EventWaitHandle _exitSignal;
+    private readonly RegisteredWaitHandle _exitWait;
 
     public TrayContext(AgentSettings settings, LocalStore store)
     {
@@ -36,6 +38,10 @@ public sealed class TrayContext : ApplicationContext, IAgentUi
             Visible = true,
         };
         _icon.DoubleClick += (_, _) => OpenFolder();
+
+        // A new installer (update) or uninstall asks this agent to close.
+        _exitSignal = new EventWaitHandle(false, EventResetMode.AutoReset, Installer.ExitEventName);
+        _exitWait = ThreadPool.RegisterWaitForSingleObject(_exitSignal, (_, _) => _ui.BeginInvoke(ExitThread), null, Timeout.Infinite, true);
         Connect();
     }
 
@@ -139,6 +145,8 @@ public sealed class TrayContext : ApplicationContext, IAgentUi
 
     protected override void ExitThreadCore()
     {
+        _exitWait.Unregister(null);
+        _exitSignal.Dispose();
         _icon.Visible = false;
         _icon.Dispose();
         _ = _connection.DisposeAsync().AsTask();

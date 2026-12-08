@@ -13,3 +13,7 @@ dist/
 
 # Local docker compose settings (docs/deploy-vps.md); secrets
 .env
+
+# Shop Agent installer served by the API (built, never committed)
+backend/src/CSCMasterPro.Api/agent-installer/*
+!backend/src/CSCMasterPro.Api/agent-installer/README.md

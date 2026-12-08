@@ -39,6 +39,17 @@ public static class ApplicationEndpoints
                 http.User.UserId(), ct)).ToHttpResult();
         }).DisableAntiforgery();
 
+        // Delete an application (the app asks the operator twice first).
+        group.MapDelete("/{id:guid}", async (Guid id, HttpContext http, ApplicationService s, CancellationToken ct) =>
+            (await s.DeleteAsync(id, http.User.UserId(), ct)).ToHttpResult());
+
+        // The application's e-Sevai status: set by hand (a step done outside the app), and Complete
+        // once the acknowledgement after payment is printed.
+        group.MapPut("/{id:guid}/stage", async (Guid id, SetStageRequest r, HttpContext http, ApplicationService s, CancellationToken ct) =>
+            (await s.SetStageAsync(id, r, http.User.UserId(), ct)).ToHttpResult());
+        group.MapPost("/{id:guid}/stage/printed", async (Guid id, HttpContext http, ApplicationService s, CancellationToken ct) =>
+            (await s.PrintedAsync(id, http.User.UserId(), ct)).ToHttpResult());
+
         // Step 1 done: the operator pressed Complete after all documents are uploaded.
         group.MapPost("/{id:guid}/documents/complete", async (Guid id, HttpContext http, ApplicationService s, CancellationToken ct) =>
             (await s.CompleteDocumentsAsync(id, http.User.UserId(), ct)).ToHttpResult());
