@@ -1637,7 +1637,8 @@ class _PortalDocumentsCardState extends ConsumerState<_PortalDocumentsCard> {
                 ]),
               ),
             // Documents asked for only now (the signed self declaration): upload or replace here.
-            for (final s in widget.application.slots.where((s) => s.stage == 'before_payment'))
+            // Only those e-Sevai's list above does not already show (the self-declaration is a row there).
+            for (final s in widget.application.slots.where((s) => s.stage == 'before_payment' && !docs.rows.any((r) => r.slot == s.documentKey)))
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Row(children: [

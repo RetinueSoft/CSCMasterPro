@@ -98,7 +98,10 @@ If it was not asked (for example `setup.sh` ran without a terminal), create the 
 app-compose cscmasterpro exec api dotnet CSCMasterPro.Api.dll create-admin
 ```
 
-`create-admin` only works on a database with no logins; it never changes an existing one. Another
+`create-admin` only works on a database with no logins; it never changes an existing one.
+A forgotten or mistyped password is set again with
+`app-compose cscmasterpro exec api dotnet CSCMasterPro.Api.dll set-password` (asks twice, at least
+8 characters; `--phone 9xxxxxxxxx` for another login). Another
 phone: `... create-admin --phone 9xxxxxxxxx` or `SEED_ADMIN_PHONE` in the settings file.
 
 ### 4. Copy the service setup from the shop PC

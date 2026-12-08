@@ -85,4 +85,18 @@ public class FirstStartTests
         Assert.Equal(ResultStatus.ValidationFailed, result.Status);
         Assert.False(await db.Users.AnyAsync());
     }
+
+    [Fact]
+    public async Task A_password_set_again_on_the_server_lets_the_admin_log_in()
+    {
+        using var host = new TestHost();
+        await using var db = host.NewDb();
+        var setup = Service(db);
+        Assert.Equal(ResultStatus.Success, (await setup.CreateFirstAdminAsync("9943135008", "first-password", CancellationToken.None)).Status);
+        Assert.Equal(ResultStatus.ValidationFailed, (await setup.SetPasswordAsync("9943135008", "short", CancellationToken.None)).Status);
+        Assert.Equal(ResultStatus.NotFound, (await setup.SetPasswordAsync("9000000000", "another-password", CancellationToken.None)).Status);
+        Assert.Equal(ResultStatus.Success, (await setup.SetPasswordAsync("9943135008", "another-password", CancellationToken.None)).Status);
+        var user = await db.Users.SingleAsync();
+        Assert.True(PasswordHasher.Verify("another-password", user.PasswordHash));
+    }
 }

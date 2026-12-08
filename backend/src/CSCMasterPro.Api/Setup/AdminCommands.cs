@@ -7,6 +7,7 @@ namespace CSCMasterPro.Api.Setup;
 ///
 ///   dotnet CSCMasterPro.Api.dll admin-status                 exit 0: a login exists, 3: none yet
 ///   dotnet CSCMasterPro.Api.dll create-admin [--phone N]     asks for the password (typed twice, not shown)
+///   dotnet CSCMasterPro.Api.dll set-password [--phone N]     a login's password set again (forgotten / mistyped)
 ///
 /// The password is read from the terminal (or one line of standard input when piped), so it
 /// is never written to the repository, a settings file or the shell history.
@@ -14,7 +15,7 @@ public static class AdminCommands
 {
     public const int NoLoginYet = 3;
 
-    public static bool IsCommand(string[] args) => args is ["admin-status", ..] or ["create-admin", ..];
+    public static bool IsCommand(string[] args) => args is ["admin-status", ..] or ["create-admin", ..] or ["set-password", ..];
 
     public static async Task<int> RunAsync(string[] args, FirstStartService firstStart, IConfiguration config)
     {
@@ -25,10 +26,15 @@ public static class AdminCommands
             return hasUsers ? 0 : NoLoginYet;
         }
 
-        if (hasUsers)
+        if (hasUsers && args[0] == "create-admin")
         {
-            Console.WriteLine("This database already has logins; nothing was changed.");
+            Console.WriteLine("This database already has logins; nothing was changed. To set a password again: set-password.");
             return 0;
+        }
+        if (!hasUsers && args[0] == "set-password")
+        {
+            Console.WriteLine("No login yet: run create-admin.");
+            return NoLoginYet;
         }
 
         var phoneIndex = Array.IndexOf(args, "--phone");
@@ -47,6 +53,18 @@ public static class AdminCommands
                 Console.Error.WriteLine("The two passwords differ; nothing was changed.");
                 return 1;
             }
+        }
+
+        if (args[0] == "set-password")
+        {
+            var set = await firstStart.SetPasswordAsync(phone, password, CancellationToken.None);
+            if (set.Status != ResultStatus.Success)
+            {
+                Console.Error.WriteLine($"Not changed: {Describe(set)}");
+                return 1;
+            }
+            Console.WriteLine($"Password set for {set.Value!.Phone}. Log in to the web app with it.");
+            return 0;
         }
 
         var result = await firstStart.CreateFirstAdminAsync(phone, password, CancellationToken.None);
