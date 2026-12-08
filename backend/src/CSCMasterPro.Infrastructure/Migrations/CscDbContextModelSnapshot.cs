@@ -329,6 +329,9 @@ namespace CSCMasterPro.Infrastructure.Migrations
                     b.Property<string>("GovtFeeReference")
                         .HasColumnType("text");
 
+                    b.Property<int>("PortalStage")
+                        .HasColumnType("integer");
+
                     b.Property<decimal>("ServiceCharge")
                         .HasPrecision(12, 2)
                         .HasColumnType("numeric(12,2)");

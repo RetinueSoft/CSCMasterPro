@@ -6,6 +6,8 @@ import 'package:go_router/go_router.dart';
 import '../../application/providers.dart';
 import '../../core_engine/models.dart';
 import '../../foundation/api_client.dart';
+import '../../foundation/save_file.dart';
+import '../../infrastructure/agent_installer.dart';
 import '../widgets/common.dart';
 import '../widgets/search_select.dart';
 
@@ -633,6 +635,19 @@ class _StorageTabState extends ConsumerState<_StorageTab> {
   bool _busy = false;
   String? _error;
   String? _newKey;
+  bool _downloading = false;
+
+  Future<void> _downloadInstaller(AgentInstallerInfo info) async {
+    setState(() => _downloading = true);
+    try {
+      final bytes = await ref.read(agentInstallerRepositoryProvider).download();
+      saveFile(bytes, info.fileName, mimeType: 'application/vnd.microsoft.portable-executable');
+    } on ApiException catch (e) {
+      if (mounted) showMessage(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _downloading = false);
+    }
+  }
 
   @override
   void dispose() {
@@ -658,8 +673,8 @@ class _StorageTabState extends ConsumerState<_StorageTab> {
       context: context,
       builder: (c) => AlertDialog(
         title: const Text('Create a new agent key?'),
-        content: const Text('The agent on the shop PC must then be given the new key '
-            '(tray icon > Settings). An agent using the old key stops at its next connect.'),
+        content: const Text('Every shop PC must then be given the new installer key (run the installer '
+            'again, or tray icon > Settings). Agents using the old key stop at their next connect.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Create key')),
@@ -732,18 +747,22 @@ class _StorageTabState extends ConsumerState<_StorageTab> {
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('Agent key', style: theme.textTheme.titleSmall),
             const SizedBox(height: 4),
-            const Text('The agent connects to the server with this key. Type it into the agent once '
-                '(first start, or tray icon > Settings). It is shown only when created.'),
+            const Text('The agent connects to the server with this key. Paste the installer key (server address '
+                'and key in one line) into the installer, or into the agent at tray icon > Settings. '
+                'It is shown only when created.'),
             const SizedBox(height: 12),
             if (_newKey != null) ...[
+              Text('Installer key', style: theme.textTheme.labelLarge),
               Row(children: [
-                Expanded(child: SelectableText(_newKey!, style: const TextStyle(fontFamily: 'monospace', fontSize: 16))),
+                Expanded(
+                    child: SelectableText(installerKey(_newKey!),
+                        style: const TextStyle(fontFamily: 'monospace', fontSize: 16))),
                 IconButton(
-                  tooltip: 'Copy key',
+                  tooltip: 'Copy installer key',
                   icon: const Icon(Icons.copy),
                   onPressed: () {
-                    Clipboard.setData(ClipboardData(text: _newKey!));
-                    showMessage(context, 'Key copied.');
+                    Clipboard.setData(ClipboardData(text: installerKey(_newKey!)));
+                    showMessage(context, 'Installer key copied.');
                   },
                 ),
               ]),
@@ -751,6 +770,41 @@ class _StorageTabState extends ConsumerState<_StorageTab> {
             ],
             OutlinedButton.icon(onPressed: _createKey, icon: const Icon(Icons.vpn_key_outlined), label: const Text('Create agent key')),
           ]),
+        ),
+      ),
+      const SizedBox(height: 12),
+      Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: ref.watch(agentInstallerInfoProvider).when(
+                loading: () => const LinearProgressIndicator(),
+                error: (e, _) => Text('$e', style: TextStyle(color: theme.colorScheme.error)),
+                data: (info) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Install the agent on a shop PC', style: theme.textTheme.titleSmall),
+                  const SizedBox(height: 4),
+                  const Text('1. Download the installer and run it on the shop PC (no admin rights needed; if Windows '
+                      'warns, choose More info > Run anyway).\n'
+                      '2. Choose the install folder and paste the installer key (Create agent key above).\n'
+                      '3. It installs, starts with Windows and runs in the tray. Run a newer installer the same way to update.\n'
+                      'If the agent was closed: Start menu > CSCMasterPro Agent.'),
+                  const SizedBox(height: 12),
+                  Row(children: [
+                    FilledButton.icon(
+                      onPressed: info.available && !_downloading ? () => _downloadInstaller(info) : null,
+                      icon: const Icon(Icons.download),
+                      label: Text(_downloading ? 'Downloading…' : 'Download installer'),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                          info.available
+                              ? '${info.fileName}, version ${info.version ?? '?'}, ${info.sizeLabel}'
+                              : 'Not on this server yet: it comes with the next server update.',
+                          style: theme.textTheme.bodySmall),
+                    ),
+                  ]),
+                ]),
+              ),
         ),
       ),
     ]);

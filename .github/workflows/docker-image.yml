@@ -1,6 +1,7 @@
 # Builds the CSCMasterPro API and UI images and publishes them to GitHub Container Registry (GHCR):
 #   ghcr.io/retinuesoft/cscmasterpro-api:latest / :sha-<commit>
 #   ghcr.io/retinuesoft/cscmasterpro-ui:latest  / :sha-<commit>
+# The API image also carries the Shop Agent installer (agent-installer.yml).
 # The server then updates with /root/cscmasterpro/update.sh (deploy/update.sh).
 name: Docker images
 
@@ -23,7 +24,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The Shop Agent installer for this commit; the API image serves it on Config > Storage.
+  agent-installer:
+    uses: ./.github/workflows/agent-installer.yml
+
   build-and-push:
+    needs: agent-installer
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -36,6 +42,13 @@ jobs:
             dockerfile: frontend/Dockerfile
     steps:
       - uses: actions/checkout@v4
+
+      - name: Shop Agent installer into the API build
+        if: matrix.target == 'api'
+        uses: actions/download-artifact@v4
+        with:
+          name: agent-installer
+          path: backend/src/CSCMasterPro.Api/agent-installer
 
       - uses: docker/setup-buildx-action@v3
 

@@ -1,0 +1,54 @@
+# Builds the Shop Agent installer (CSCMasterPro.Agent-Setup.exe + version.txt) on Windows with
+# deploy/build-agent-installer.ps1 and keeps it as the "agent-installer" artifact (Actions > this run).
+#
+# - Every push to main that changes the agent (or the code it uses) builds it.
+# - docker-image.yml (release) calls it, so every server image carries the installer for that commit; admins
+#   download it from Config > Storage.
+name: Agent installer
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'backend/src/CSCMasterPro.Agent/**'
+      - 'backend/src/CSCMasterPro.Infrastructure/**'
+      - 'backend/src/CSCMasterPro.Domain/**'
+      - 'deploy/build-agent-installer.ps1'
+      - 'tools/get-tessdata.ps1'
+      - '.github/workflows/agent-installer.yml'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      # The OCR language files rarely change: keep them between runs.
+      - uses: actions/cache@v4
+        with:
+          path: backend/src/CSCMasterPro.Api/tessdata
+          key: tessdata-best-eng-tam-v1
+
+      - name: Build the installer
+        shell: pwsh
+        # 1.<day of the year 2026 = 1, ...>.<minute of the day, UTC>: always higher than the build before.
+        run: |
+          $now = [DateTime]::UtcNow
+          $version = "1.$([int]($now.Date - [DateTime]'2026-01-01').TotalDays + 1).$([int]$now.TimeOfDay.TotalMinutes)"
+          ./deploy/build-agent-installer.ps1 -Version $version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-installer
+          path: dist/agent-installer/
+          retention-days: 30
+          if-no-files-found: error

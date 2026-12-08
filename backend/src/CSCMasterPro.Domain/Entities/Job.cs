@@ -28,6 +28,9 @@ public class Job
     /// e-Sevai said "Service Already applied with same CAN Number" for the CAN in use: the
     /// saved application is opened instead of filling a new form.
     public bool AlreadyApplied { get; set; }
+    /// How far the application has got on e-Sevai (set by each step, or by the operator when a step
+    /// was done by hand).
+    public PortalStage PortalStage { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
     public List<JobStatusChange> History { get; set; } = [];
@@ -61,6 +64,13 @@ public class JobStatusChange
     public JobStatus To { get; set; }
     public string? Note { get; set; }
     public DateTimeOffset At { get; set; }
+}
+
+/// The application's progress on e-Sevai, as shown in the Applications list.
+public enum PortalStage
+{
+    None, CanRegistered, ServiceApplied, DocumentsUploaded, PaymentMade,
+    Complete,   // paid and the acknowledgement printed
 }
 
 public enum JobStatus

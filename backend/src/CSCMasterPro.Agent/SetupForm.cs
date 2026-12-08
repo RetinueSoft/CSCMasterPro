@@ -66,6 +66,9 @@ public sealed class SetupForm : Form
 
     private void Save()
     {
+        // The installer key from Config > Storage holds the address too: https://server#key.
+        if (InstallerKey.TryParse(_key.Text, out var pairedServer, out var pairedKey))
+            (_server.Text, _key.Text) = (pairedServer, pairedKey);
         if (!Uri.TryCreate(_server.Text.Trim(), UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
         {
             _error.Text = "Type the server address, for example https://csc.example.com";

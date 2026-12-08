@@ -51,8 +51,11 @@ public class ApplicationService(
         {
             var service = ServiceCatalog.Find(j.ServiceTypeKey);
             var slots = await SlotsAsync(j, ct);
+            var name = slots.Where(s => IsAadhaarSlot(s.DocumentKey) && s.Upload is not null)
+                .SelectMany(s => s.Upload!.Fields).FirstOrDefault(f => f.Key == CanonicalKeys.NameEn)?.Value;
             list.Add(new ApplicationListItem(j.Id, service?.Code ?? j.ServiceTypeKey, service?.Name ?? j.ServiceTypeKey, j.Status,
-                slots.Count(NeededNow), slots.Count(s => NeededNow(s) && s.Upload is not null), j.CreatedAt, j.UpdatedAt));
+                slots.Count(NeededNow), slots.Count(s => NeededNow(s) && s.Upload is not null), j.CreatedAt, j.UpdatedAt,
+                j.PortalStage, name));
         }
         return list;
     }
@@ -73,7 +76,7 @@ public class ApplicationService(
             aadhaarDocs.Any(d => d.DocumentNumberEncrypted is not null), job.CanNumber,
             job.Documents.Count > 0 || Directory.Exists(folder.PathFor(job)) ? folder.PathFor(job) : null,
             service is not null && PortalFormMaps.ServiceForms.ContainsKey(service.Code),
-            job.DocumentsCompletedAt is not null, job.AlreadyApplied));
+            job.DocumentsCompletedAt is not null, job.AlreadyApplied, job.PortalStage));
     }
 
     /// The operator pressed Complete on the documents step: every required start document is
@@ -269,6 +272,37 @@ public class ApplicationService(
         await db.SaveChangesAsync(ct);
         await UpdateStatusAsync(job, ct);
         return await GetAsync(id, ct);
+    }
+
+    /// Deletes an application (the operator confirmed twice) from the database: its uploads' records,
+    /// its history and the application. The pictures on the shop PC (the application folder and the
+    /// Shop Agent's files) are kept. Only on the VPS server (Storage:DeleteFilesWithApplication) are
+    /// the server's own copies deleted too. Audited.
+    public async Task<OperationResult> DeleteAsync(Guid id, Guid userId, CancellationToken ct)
+    {
+        var job = await db.Jobs.Include(j => j.Documents).Include(j => j.History).FirstOrDefaultAsync(j => j.Id == id, ct);
+        if (job is null) return OperationResult.NotFound("Application not found.");
+        var ids = job.Documents.Select(d => d.CustomerDocumentId).ToList();
+        var stored = await db.CustomerDocuments.Where(c => ids.Contains(c.Id)).ToListAsync(ct);
+        var serverFiles = stored.Where(c => c.StoredFileName.Length > 0).Select(c => c.StoredFileName).ToList();
+        var folderPath = folder.PathFor(job);
+
+        db.CustomerDocuments.RemoveRange(stored);
+        db.JobDocuments.RemoveRange(job.Documents);
+        db.JobStatusChanges.RemoveRange(job.History);
+        db.Jobs.Remove(job);
+        var service = ServiceCatalog.Find(job.ServiceTypeKey);
+        db.Audit(userId, "application.deleted",
+            note: $"application {id}: {service?.Code ?? job.ServiceTypeKey}, {ids.Count} upload(s), stage {job.PortalStage}, CAN {job.CanNumber ?? "-"}");
+        await db.SaveChangesAsync(ct);
+
+        if (storage.DeleteFilesWithApplication)
+        {
+            foreach (var name in serverFiles) store.DeleteFile(name);
+            try { if (Directory.Exists(folderPath)) Directory.Delete(folderPath, recursive: true); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* a file is open: left */ }
+        }
+        return OperationResult.Success();
     }
 
     /// The operator checked one upload and corrected what was read. Changed or added values
@@ -523,6 +557,49 @@ public class ApplicationService(
         await db.SaveChangesAsync(ct);
     }
 
+    /// A step on e-Sevai is done: the stage moves on (never back; the operator can set it by hand).
+    public async Task AdvanceStageAsync(Guid id, PortalStage to, CancellationToken ct)
+    {
+        var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == id, ct);
+        if (job is null || job.PortalStage >= to) return;
+        job.PortalStage = to;
+        job.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+    }
+
+    /// The operator sets the stage by hand (a step was done on e-Sevai outside the app, or the app
+    /// missed it). A Complete application is not changed. Audited with the operator's note.
+    public async Task<OperationResult<ApplicationDto>> SetStageAsync(Guid id, SetStageRequest r, Guid userId, CancellationToken ct)
+    {
+        var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == id, ct);
+        if (job is null) return OperationResult<ApplicationDto>.NotFound("Application not found.");
+        if (job.PortalStage == PortalStage.Complete)
+            return OperationResult<ApplicationDto>.Invalid("This application is Complete; its status is not changed.");
+        if (!Enum.IsDefined(r.Stage)) return OperationResult<ApplicationDto>.Invalid("Pick a status.");
+        db.Audit(userId, "application.stage_set", note: $"application {id}: {job.PortalStage} -> {r.Stage}{(string.IsNullOrWhiteSpace(r.Note) ? "" : $" ({r.Note.Trim()})")}");
+        job.PortalStage = r.Stage;
+        job.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+        return await GetAsync(id, ct);
+    }
+
+    /// The acknowledgement after payment was printed: the application is Complete.
+    public async Task<OperationResult<ApplicationDto>> PrintedAsync(Guid id, Guid userId, CancellationToken ct)
+    {
+        var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == id, ct);
+        if (job is null) return OperationResult<ApplicationDto>.NotFound("Application not found.");
+        if (job.PortalStage < PortalStage.PaymentMade)
+            return OperationResult<ApplicationDto>.Invalid("The payment is not made yet.");
+        if (job.PortalStage != PortalStage.Complete)
+        {
+            job.PortalStage = PortalStage.Complete;
+            job.UpdatedAt = DateTimeOffset.UtcNow;
+            db.Audit(userId, "application.printed", note: $"application {id}");
+            await db.SaveChangesAsync(ct);
+        }
+        return await GetAsync(id, ct);
+    }
+
     /// alreadyApplied: e-Sevai said this service was already applied for with this CAN.
     public async Task<OperationResult> SaveCanAsync(Guid id, string? canNumber, CancellationToken ct, bool alreadyApplied = false)
     {
@@ -530,6 +607,7 @@ public class ApplicationService(
         if (job is null) return OperationResult.NotFound("Application not found.");
         job.CanNumber = string.IsNullOrWhiteSpace(canNumber) ? null : canNumber.Trim();
         job.AlreadyApplied = alreadyApplied;
+        if (job.CanNumber is not null && job.PortalStage < PortalStage.CanRegistered) job.PortalStage = PortalStage.CanRegistered;
         job.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
         return OperationResult.Success();

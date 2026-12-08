@@ -25,6 +25,17 @@ public static class AgentEndpoints
             Results.Ok(new AgentKeyResponse(await keys.CreateAsync(http.User.UserId(), ct))))
             .RequireAuthorization(p => p.RequireRole(nameof(UserRole.Admin)));
 
+        // The Shop Agent installer (Config > Storage > Download): what is there, and the file.
+        group.MapGet("/installer/info", (AgentInstaller installer) => Results.Ok(installer.Info()))
+            .RequireAuthorization(p => p.RequireRole(nameof(UserRole.Admin)));
+        group.MapGet("/installer", (AgentInstaller installer) =>
+        {
+            var path = installer.GetPath();
+            return path.Status == ResultStatus.Success
+                ? Results.File(path.Value!, "application/vnd.microsoft.portable-executable", AgentInstaller.FileName)
+                : path.ToHttpResult();
+        }).RequireAuthorization(p => p.RequireRole(nameof(UserRole.Admin)));
+
         // The folder the agent keeps application images in, on the shop PC.
         group.MapPut("/folder", async (SetAgentFolderRequest r, IShopAgent agent, CancellationToken ct) =>
         {

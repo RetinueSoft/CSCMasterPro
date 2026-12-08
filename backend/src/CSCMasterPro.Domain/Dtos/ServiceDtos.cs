@@ -172,7 +172,8 @@ public record ApplicationDto(
     IReadOnlyDictionary<string, string> Answers, IReadOnlyList<UploadSlot> Slots,
     int RequiredSlots, int RequiredUploaded, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
     string? AadhaarMasked = null, bool FullAadhaarKnown = false, string? CanNumber = null, string? FolderPath = null,
-    bool HasPortalForm = false, bool DocumentsCompleted = false, bool AlreadyApplied = false);
+    bool HasPortalForm = false, bool DocumentsCompleted = false, bool AlreadyApplied = false,
+    CSCMasterPro.Domain.Entities.PortalStage PortalStage = CSCMasterPro.Domain.Entities.PortalStage.None);
 // HasPortalForm: the robot can fill this service's application form (a recorded form map exists).
 // FolderPath: where plain copies of this application's uploads are kept on this PC.
 // AadhaarMasked / FullAadhaarKnown: from the uploaded Aadhaar (the full number never leaves the server).
@@ -181,7 +182,11 @@ public record ApplicationDto(
 
 public record ApplicationListItem(
     Guid Id, string ServiceCode, string ServiceName, CSCMasterPro.Domain.Entities.JobStatus Status,
-    int RequiredSlots, int RequiredUploaded, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
+    int RequiredSlots, int RequiredUploaded, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
+    CSCMasterPro.Domain.Entities.PortalStage PortalStage = CSCMasterPro.Domain.Entities.PortalStage.None, string? ApplicantName = null);
+
+/// The operator sets the e-Sevai stage by hand (a step done outside the app); Note says why.
+public record SetStageRequest(CSCMasterPro.Domain.Entities.PortalStage Stage, string? Note);
 
 /// A portal form shown in the app (e.g. CAN registration): its fields, the portal's own
 /// dropdown choices, the values guessed from the application, and where the steps stand.

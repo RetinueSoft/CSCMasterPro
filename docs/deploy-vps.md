@@ -34,7 +34,7 @@ the server and keeps the ID images on the PC (`docs/shop-agent.md`).
 | `.env.example` | the settings, copied to `/root/common/env/cscmasterpro.env` by `update.sh` |
 | `deploy/update.sh` | install/update on the server (`/root/cscmasterpro/update.sh`) |
 | `.github/workflows/docker-image.yml` | builds and pushes both images on every push to `release` |
-| `deploy/publish-agent.ps1` | builds the Shop Agent zip for shop PCs |
+| `.github/workflows/agent-installer.yml`, `deploy/build-agent-installer.ps1` | build the Shop Agent installer (`CSCMasterPro.Agent-Setup.exe`) on every agent change; the API image serves it on Config > Storage |
 | `deploy/export-services.ps1` | writes this PC's service setup to `dist/service-setup.json` for the server |
 
 **How updates flow:** merge into `release` → GitHub Actions builds `cscmasterpro-api` and
@@ -138,24 +138,45 @@ Open `https://csc.retinuesoft.com` (or `https://<server-ip>:8088`), log in as `9
 
 ## Shop Agent on each shop PC
 
-Build the zip on a development PC (needs the .NET 10 SDK; downloads the OCR language files once):
+The installer is built by GitHub on every change to the agent (`.github/workflows/agent-installer.yml`,
+artifact **agent-installer** in the Actions run) and every server image carries the one for its commit.
+Nothing to copy by hand.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File deploy\publish-agent.ps1
-```
+**Download (admin):** web app > **Config > Storage > Install the agent on a shop PC > Download
+installer**. It is `CSCMasterPro.Agent-Setup.exe`: one self-contained file (no .NET install, no admin
+rights, the English + Tamil OCR files inside). It holds no server address or key.
 
-This gives `dist\CSCMasterPro.Agent-<version>.zip`: a self-contained folder (no .NET install, no admin
-rights) with `CSCMasterPro.Agent.exe` and the English + Tamil OCR files. On each shop PC:
+**Installer key (admin):** Config > Storage > **Create agent key** shows the *installer key*, the server
+address and the key in one line, e.g. `https://csc.retinuesoft.com#Ab3…`. Copy it. (One key serves every shop
+PC; creating a new one disconnects agents using the old one until they get the new key.)
 
-1. Unzip to e.g. `C:\CSCMasterPro.Agent` and start `CSCMasterPro.Agent.exe`.
-2. First start asks for: **server address** `https://csc.retinuesoft.com`, the **agent key** from
-   Config > Storage, and the **images folder** on that PC (e.g. `D:\CSC-Images`).
-3. Put a shortcut to the exe in the Startup folder (`Win+R`, `shell:startup`).
-4. In the web app, Config > Storage shows **Shop Agent connected - PC name**.
+**On each shop PC:**
 
-Settings are in `%LOCALAPPDATA%\CSCMasterPro\agent.json` (tray icon > Settings… to change them). The
-agent connects out over HTTPS (Caddy's certificate for the server IP), so the shop PC needs no open
-port. To update: unzip the new version over the folder while the agent is closed.
+1. Run `CSCMasterPro.Agent-Setup.exe`. Windows may warn that it is unrecognised (the file is not code
+   signed): **More info > Run anyway**.
+2. Choose the **install folder** (default `%LOCALAPPDATA%\Programs\CSCMasterPro Agent`) and paste the
+   **installer key**. Press **Install**.
+3. It copies itself there as `CSCMasterPro.Agent.exe`, adds **CSCMasterPro Agent** to the Windows
+   Startup folder (`shell:startup`) and the Start menu, adds an entry under Settings > Apps, and starts
+   in the tray (next to the clock).
+4. Config > Storage shows **Shop Agent connected - PC name**; set the **images folder** there.
+
+The first start after installing takes a few seconds longer (it unpacks itself once).
+
+| Situation | What to do |
+| --- | --- |
+| Agent closed (tray > Exit) or crashed | Start menu > **CSCMasterPro Agent** (or log off and on: it starts from the Startup folder) |
+| Internet or server was down | nothing: a running agent reconnects by itself |
+| Newer version | download the installer again and run it; leave the key empty to keep the connection. It closes the running agent, replaces it and starts the new one |
+| New agent key | run the installer with the new installer key, or tray icon > **Settings…** and paste it there |
+| Remove | Settings > Apps > **CSCMasterPro Agent** > Uninstall (application images are kept) |
+| Scripted install | `CSCMasterPro.Agent-Setup.exe --install --quiet --key "<installer key>" [--folder "C:\..."]` |
+
+Settings are in `%LOCALAPPDATA%\CSCMasterPro\agent.json`. The agent connects out over HTTPS (Caddy's
+certificate for the server IP), so the shop PC needs no open port.
+
+Building it on a PC instead (needs the .NET 10 SDK): `powershell -ExecutionPolicy Bypass -File
+deploy\build-agent-installer.ps1` (add `-CopyToApi` to serve it from a locally running API).
 
 ## What does not run on the server yet
 

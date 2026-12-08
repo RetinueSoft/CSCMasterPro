@@ -406,11 +406,13 @@ class UploadSlot {
 class Application {
   Application(this.id, this.serviceKey, this.serviceCode, this.serviceName, this.status, this.slots, this.requiredSlots,
       this.requiredUploaded, this.aadhaarMasked, this.fullAadhaarKnown, this.canNumber, this.folderPath, this.hasPortalForm,
-      [this.documentsCompleted = false, this.alreadyApplied = false]);
+      [this.documentsCompleted = false, this.alreadyApplied = false, this.portalStage = 'None']);
   factory Application.fromJson(Map<String, dynamic> j) => Application(j['id'], j['serviceKey'], j['serviceCode'],
       j['serviceName'], j['status'], [for (final s in j['slots']) UploadSlot.fromJson(s)], j['requiredSlots'],
       j['requiredUploaded'], j['aadhaarMasked'], j['fullAadhaarKnown'] ?? false, j['canNumber'], j['folderPath'], j['hasPortalForm'] ?? false,
-      j['documentsCompleted'] ?? false, j['alreadyApplied'] ?? false);
+      j['documentsCompleted'] ?? false, j['alreadyApplied'] ?? false, j['portalStage'] ?? 'None');
+  /// How far it has got on e-Sevai (see portalStageLabel).
+  final String portalStage;
   /// e-Sevai said this service was already applied for with this CAN: open the saved application.
   final bool alreadyApplied;
   /// The operator pressed Complete on the documents step.
@@ -440,9 +442,13 @@ class Application {
 
 class ApplicationListItem {
   ApplicationListItem(this.id, this.serviceCode, this.serviceName, this.status, this.requiredSlots, this.requiredUploaded,
-      this.createdAt);
+      this.createdAt, [this.portalStage = 'None', this.applicantName]);
   factory ApplicationListItem.fromJson(Map<String, dynamic> j) => ApplicationListItem(j['id'], j['serviceCode'],
-      j['serviceName'], j['status'], j['requiredSlots'], j['requiredUploaded'], DateTime.parse(j['createdAt']).toLocal());
+      j['serviceName'], j['status'], j['requiredSlots'], j['requiredUploaded'], DateTime.parse(j['createdAt']).toLocal(),
+      j['portalStage'] ?? 'None', j['applicantName']);
+  /// How far it has got on e-Sevai (see portalStageLabel).
+  final String portalStage;
+  final String? applicantName;
   final String id;
   final String serviceCode;
   final String serviceName;
@@ -451,6 +457,19 @@ class ApplicationListItem {
   final int requiredUploaded;
   final DateTime createdAt;
 }
+
+/// The application's progress on e-Sevai, in order.
+const portalStages = ['None', 'CanRegistered', 'ServiceApplied', 'DocumentsUploaded', 'PaymentMade', 'Complete'];
+
+String portalStageLabel(String s) => switch (s) {
+      'None' => 'Not started on e-Sevai',
+      'CanRegistered' => 'CAN registered',
+      'ServiceApplied' => 'Service applied',
+      'DocumentsUploaded' => 'Documents uploaded',
+      'PaymentMade' => 'Payment made',
+      'Complete' => 'Complete',
+      _ => s,
+    };
 
 String applicationStatusLabel(String s) => switch (s) {
       'Draft' => 'Uploading documents',
