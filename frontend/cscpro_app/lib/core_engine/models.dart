@@ -405,10 +405,16 @@ class UploadSlot {
 
 class Application {
   Application(this.id, this.serviceKey, this.serviceCode, this.serviceName, this.status, this.slots, this.requiredSlots,
-      this.requiredUploaded, this.aadhaarMasked, this.fullAadhaarKnown, this.canNumber, this.folderPath, this.hasPortalForm);
+      this.requiredUploaded, this.aadhaarMasked, this.fullAadhaarKnown, this.canNumber, this.folderPath, this.hasPortalForm,
+      [this.documentsCompleted = false, this.alreadyApplied = false]);
   factory Application.fromJson(Map<String, dynamic> j) => Application(j['id'], j['serviceKey'], j['serviceCode'],
       j['serviceName'], j['status'], [for (final s in j['slots']) UploadSlot.fromJson(s)], j['requiredSlots'],
-      j['requiredUploaded'], j['aadhaarMasked'], j['fullAadhaarKnown'] ?? false, j['canNumber'], j['folderPath'], j['hasPortalForm'] ?? false);
+      j['requiredUploaded'], j['aadhaarMasked'], j['fullAadhaarKnown'] ?? false, j['canNumber'], j['folderPath'], j['hasPortalForm'] ?? false,
+      j['documentsCompleted'] ?? false, j['alreadyApplied'] ?? false);
+  /// e-Sevai said this service was already applied for with this CAN: open the saved application.
+  final bool alreadyApplied;
+  /// The operator pressed Complete on the documents step.
+  final bool documentsCompleted;
 
   /// From the uploaded Aadhaar; the full number never comes to the screen.
   final String? aadhaarMasked;
@@ -519,9 +525,14 @@ class AgentStatus {
 /// A portal form shown in the app (CAN registration): fields with the portal's own choices.
 /// stage: edit > otp > register > done.
 class PortalForm {
-  PortalForm(this.fields, this.stage, this.message, this.canNumber);
+  PortalForm(this.fields, this.stage, this.message, this.canNumber, [this.savedHeaders = const [], this.savedRows = const []]);
   factory PortalForm.fromJson(Map<String, dynamic> j) => PortalForm(
-      [for (final f in j['fields'] ?? []) PortalFormField.fromJson(f)], j['stage'], j['message'] ?? '', j['canNumber']);
+      [for (final f in j['fields'] ?? []) PortalFormField.fromJson(f)], j['stage'], j['message'] ?? '', j['canNumber'],
+      [for (final h in j['savedHeaders'] ?? []) h as String],
+      [for (final r in j['savedRows'] ?? []) CanRow(r['index'], [for (final c in r['cells']) c as String], null)]);
+  /// Stage "pick-saved": e-Sevai's saved applications to pick one from (index = row in e-Sevai's list).
+  final List<String> savedHeaders;
+  final List<CanRow> savedRows;
   final List<PortalFormField> fields;
   final String stage;
   final String message;

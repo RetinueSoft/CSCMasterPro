@@ -12,7 +12,8 @@ public static class ApplicationEndpoints
     public record CanSearchRequest(string? Aadhaar);
     public record CanSelectRequest(int Index);
     /// Quarter turns clockwise, as the operator turned the picture on screen.
-    public record RereadRequest(int QuarterTurns, bool TurnOnly = false);
+    public record RereadRequest(int QuarterTurns, bool TurnOnly = false, double Angle = 0,
+        double? CropX = null, double? CropY = null, double? CropW = null, double? CropH = null);
 
     public static void MapApplicationEndpoints(this IEndpointRouteBuilder app)
     {
@@ -38,6 +39,32 @@ public static class ApplicationEndpoints
                 http.User.UserId(), ct)).ToHttpResult();
         }).DisableAntiforgery();
 
+        // Step 1 done: the operator pressed Complete after all documents are uploaded.
+        group.MapPost("/{id:guid}/documents/complete", async (Guid id, HttpContext http, ApplicationService s, CancellationToken ct) =>
+            (await s.CompleteDocumentsAsync(id, http.User.UserId(), ct)).ToHttpResult());
+
+        // A scanned page with several proofs: find the cards on it, then cut the checked pieces into their slots.
+        group.MapPost("/{id:guid}/scan-page/find", async (Guid id, IFormFile file, ScanPageService s, CancellationToken ct) =>
+        {
+            if (file.Length > DocumentIntakeService.MaxBytes)
+                return Results.BadRequest(new { error = "The file is larger than 15 MB." });
+            using var memory = new MemoryStream();
+            await file.CopyToAsync(memory, ct);
+            return s.Find(memory.ToArray()).ToHttpResult();
+        }).DisableAntiforgery();
+        group.MapPost("/{id:guid}/scan-page/split", async (
+            Guid id, IFormFile file, [Microsoft.AspNetCore.Mvc.FromForm] string pieces, HttpContext http, ScanPageService s, CancellationToken ct) =>
+        {
+            if (file.Length > DocumentIntakeService.MaxBytes)
+                return Results.BadRequest(new { error = "The file is larger than 15 MB." });
+            List<PagePiece>? list;
+            try { list = System.Text.Json.JsonSerializer.Deserialize<List<PagePiece>>(pieces, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web) { Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } }); }
+            catch (System.Text.Json.JsonException) { return Results.BadRequest(new { error = "The pieces could not be read." }); }
+            using var memory = new MemoryStream();
+            await file.CopyToAsync(memory, ct);
+            return (await s.SplitAsync(id, memory.ToArray(), list ?? [], http.User.UserId(), ct)).ToHttpResult();
+        }).DisableAntiforgery();
+
         group.MapDelete("/{id:guid}/documents/{documentKey}/{side}", async (
             Guid id, string documentKey, DocumentSide side, ApplicationService s, CancellationToken ct) =>
             (await s.RemoveAsync(id, documentKey, side, ct)).ToHttpResult());
@@ -61,6 +88,8 @@ public static class ApplicationEndpoints
             (await s.FillAsync(id, r, http.User.UserId(), ct)).ToHttpResult());
         group.MapPost("/{id:guid}/can/register/otp", async (OtpRequest r, CanStepService s, CancellationToken ct) =>
             (await s.ConfirmOtpAsync(r.Otp, ct)).ToHttpResult());
+        group.MapPost("/{id:guid}/can/register/otp/resend", async (CanStepService s, CancellationToken ct) =>
+            (await s.ResendOtpAsync(ct)).ToHttpResult());
         group.MapPost("/{id:guid}/can/register/submit", async (Guid id, CanStepService s, CancellationToken ct) =>
             (await s.SubmitRegistrationAsync(id, ct)).ToHttpResult());
 
@@ -68,8 +97,9 @@ public static class ApplicationEndpoints
         // the details e-Sevai already has), change a list, fill, Submit (operator's button).
         group.MapPost("/{id:guid}/service-form", async (Guid id, HttpContext http, ServiceFormService s, CancellationToken ct) =>
             (await s.OpenAsync(id, http.User.UserId(), ct)).ToHttpResult());
-        group.MapPost("/{id:guid}/service-form/saved", async (Guid id, HttpContext http, ServiceFormService s, CancellationToken ct) =>
-            (await s.OpenSavedAsync(id, http.User.UserId(), ct)).ToHttpResult());
+        // Already applied with this CAN: open the saved application (row: the one picked in the app).
+        group.MapPost("/{id:guid}/service-form/saved", async (Guid id, int? row, HttpContext http, ServiceFormService s, CancellationToken ct) =>
+            (await s.OpenSavedAsync(id, http.User.UserId(), ct, row)).ToHttpResult());
         group.MapPost("/{id:guid}/service-form/choose", async (Guid id, PortalFormChoiceRequest r, ServiceFormService s, CancellationToken ct) =>
             (await s.ChooseAsync(id, r, ct)).ToHttpResult());
         group.MapPost("/{id:guid}/service-form/fill", async (Guid id, PortalFormFillRequest r, ServiceFormService s, CancellationToken ct) =>
@@ -107,7 +137,7 @@ public static class ApplicationEndpoints
         // Read one upload again after the operator turned it upright.
         group.MapPost("/{id:guid}/files/{jobDocumentId:guid}/reread", async (
             Guid id, Guid jobDocumentId, RereadRequest r, ApplicationService s, CancellationToken ct) =>
-            (await s.RereadAsync(id, jobDocumentId, r.QuarterTurns, ct, r.TurnOnly)).ToHttpResult());
+            (await s.RereadAsync(id, jobDocumentId, r.QuarterTurns, ct, r.TurnOnly, r.Angle, CropBox.From(r.CropX, r.CropY, r.CropW, r.CropH))).ToHttpResult());
 
         // Show the full Aadhaar of one upload once (reason required, audited).
         group.MapPost("/{id:guid}/files/{jobDocumentId:guid}/aadhaar/reveal", async (

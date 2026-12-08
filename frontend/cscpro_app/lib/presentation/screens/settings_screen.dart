@@ -7,6 +7,7 @@ import '../../application/providers.dart';
 import '../../core_engine/models.dart';
 import '../../foundation/api_client.dart';
 import '../widgets/common.dart';
+import '../widgets/search_select.dart';
 
 /// Config page (admin only): government portal logins and fee-payment accounts.
 /// Passwords and account numbers are write-only: saved encrypted, never shown again.
@@ -280,11 +281,13 @@ class _PortalAccountDialogState extends ConsumerState<_PortalAccountDialog> {
         width: 460,
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            DropdownButtonFormField<String>(
-              initialValue: _portalKey,
-              decoration: InputDecoration(labelText: 'Portal', errorText: _errors['portalKey']),
-              items: [for (final p in widget.portals) DropdownMenuItem(value: p.key, child: Text(p.name))],
-              onChanged: (key) => setState(() {
+            SearchSelect<String>(
+              value: _portalKey,
+              label: 'Portal',
+              errorText: _errors['portalKey'],
+              dense: false,
+              items: [for (final p in widget.portals) SelectItem(p.key, p.name)],
+              onChanged: (key) => key == null ? null : setState(() {
                 final p = widget.portals.firstWhere((x) => x.key == key);
                 // Fill the defaults only while the operator has not typed their own.
                 if (_url.text.isEmpty || widget.portals.any((x) => x.defaultLoginUrl == _url.text)) _url.text = p.defaultLoginUrl;
@@ -465,11 +468,14 @@ class _PaymentAccountDialogState extends ConsumerState<_PaymentAccountDialog> {
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             TextField(controller: _label, decoration: InputDecoration(labelText: 'Name (e.g. SBI current a/c)', errorText: _errors['label'])),
             const SizedBox(height: 12),
-            DropdownButtonFormField<String>(
-              initialValue: _method,
-              decoration: const InputDecoration(labelText: 'How fees are paid'),
-              items: [for (final e in paymentMethods.entries) DropdownMenuItem(value: e.key, child: Text(e.value))],
-              onChanged: (v) => setState(() => _method = v!),
+            SearchSelect<String>(
+              value: _method,
+              label: 'How fees are paid',
+              dense: false,
+              items: [for (final e in paymentMethods.entries) SelectItem(e.key, e.value)],
+              onChanged: (v) {
+                if (v != null) setState(() => _method = v);
+              },
             ),
             if (bank || _method == 'Upi') ...[
               const SizedBox(height: 12),
@@ -515,10 +521,12 @@ class _PaymentAccountDialogState extends ConsumerState<_PaymentAccountDialog> {
             ],
             if (_method == 'PortalWallet') ...[
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                initialValue: _walletPortal,
-                decoration: InputDecoration(labelText: 'Wallet on portal', errorText: _errors['walletPortalKey']),
-                items: [for (final p in widget.portals) DropdownMenuItem(value: p.key, child: Text(p.name))],
+              SearchSelect<String>(
+                value: _walletPortal,
+                label: 'Wallet on portal',
+                errorText: _errors['walletPortalKey'],
+                dense: false,
+                items: [for (final p in widget.portals) SelectItem(p.key, p.name)],
                 onChanged: (v) => setState(() => _walletPortal = v),
               ),
             ],

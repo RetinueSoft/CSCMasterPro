@@ -50,6 +50,49 @@ public static class ImageTools
         return rotated;
     }
 
+    /// Turned by any angle (clockwise, degrees), e.g. a quarter turn plus a few degrees to straighten
+    /// a tilted card. The picture is not cut: the corners that open up are white. Disposes the
+    /// original (unless the angle is 0, then the same picture comes back).
+    public static SKBitmap RotateAny(SKBitmap source, double degrees)
+    {
+        var d = ((degrees % 360) + 360) % 360;
+        if (d < 0.01 || d > 359.99) return source;
+        var quarter = Math.Round(d / 90) * 90;
+        if (Math.Abs(d - quarter) < 0.01) return Rotate(source, (int)quarter % 360);
+        var rad = d * Math.PI / 180;
+        double cos = Math.Abs(Math.Cos(rad)), sin = Math.Abs(Math.Sin(rad));
+        var w = (int)Math.Ceiling(source.Width * cos + source.Height * sin);
+        var h = (int)Math.Ceiling(source.Width * sin + source.Height * cos);
+        var rotated = new SKBitmap(w, h);
+        using (var canvas = new SKCanvas(rotated))
+        using (var paint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.High })
+        {
+            canvas.Clear(SKColors.White);
+            canvas.Translate(w / 2f, h / 2f);
+            canvas.RotateDegrees((float)d);
+            canvas.Translate(-source.Width / 2f, -source.Height / 2f);
+            canvas.DrawBitmap(source, 0, 0, paint);
+        }
+        source.Dispose();
+        return rotated;
+    }
+
+    /// The part of a picture inside a box given as fractions (left, top, width, height). Disposes
+    /// the original (unless the box is the whole picture, then the same picture comes back).
+    public static SKBitmap CropFraction(SKBitmap source, double x, double y, double w, double h)
+    {
+        var px = (int)Math.Round(Math.Clamp(x, 0, 1) * source.Width);
+        var py = (int)Math.Round(Math.Clamp(y, 0, 1) * source.Height);
+        var cw = Math.Max(1, Math.Min(source.Width - px, (int)Math.Round(w * source.Width)));
+        var ch = Math.Max(1, Math.Min(source.Height - py, (int)Math.Round(h * source.Height)));
+        if (px == 0 && py == 0 && cw == source.Width && ch == source.Height) return source;
+        var part = new SKBitmap(cw, ch);
+        using (var canvas = new SKCanvas(part))
+            canvas.DrawBitmap(source, new SKRect(px, py, px + cw, py + ch), new SKRect(0, 0, cw, ch));
+        source.Dispose();
+        return part;
+    }
+
     public static SKBitmap Resize(SKBitmap source, double scale)
     {
         var info = new SKImageInfo(

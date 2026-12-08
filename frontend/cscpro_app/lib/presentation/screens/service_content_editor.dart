@@ -5,6 +5,7 @@ import '../../application/providers.dart';
 import '../../core_engine/models.dart';
 import '../../foundation/api_client.dart';
 import '../widgets/common.dart';
+import '../widgets/search_select.dart';
 
 /// Config > Services > Questions & documents: edit one service's questions and the
 /// documents each answer needs (saved to the ServiceQuestions / QuestionOptions /
@@ -460,8 +461,8 @@ class _ServiceContentEditorState extends ConsumerState<ServiceContentEditor> {
     final error = _errors['documents.$i'];
     const small = TextStyle(fontSize: 13);
     final ownerItems = [
-      for (final o in owners) DropdownMenuItem(value: o.key, child: Text(o.label, overflow: TextOverflow.ellipsis, style: small)),
-      if (owners.every((o) => o.key != d.whose)) DropdownMenuItem(value: d.whose, child: Text(d.whose, style: small)),
+      for (final o in owners) SelectItem(o.key, o.label),
+      if (owners.every((o) => o.key != d.whose)) SelectItem(d.whose, d.whose),
     ];
     return Container(
       key: ObjectKey(d),   // the lists keep their choice when rows move
@@ -477,10 +478,8 @@ class _ServiceContentEditorState extends ConsumerState<ServiceContentEditor> {
           const SizedBox(width: 8),
           SizedBox(
             width: 130,
-            child: DropdownButtonFormField<String>(
-              initialValue: d.whose,
-              isExpanded: true,
-              decoration: _cell(),
+            child: SearchSelect<String>(
+              value: d.whose,
               items: ownerItems,
               onChanged: (v) {
                 d.whose = v ?? 'applicant';
@@ -514,14 +513,9 @@ class _ServiceContentEditorState extends ConsumerState<ServiceContentEditor> {
           ),
           SizedBox(
             width: 130,
-            child: DropdownButtonFormField<String>(
-              initialValue: d.stage,
-              isExpanded: true,
-              decoration: _cell(),
-              items: const [
-                DropdownMenuItem(value: 'start', child: Text('At the start', style: small)),
-                DropdownMenuItem(value: 'before_payment', child: Text('Before payment', style: small)),
-              ],
+            child: SearchSelect<String>(
+              value: d.stage,
+              items: const [SelectItem('start', 'At the start'), SelectItem('before_payment', 'Before payment')],
               onChanged: (v) {
                 d.stage = v ?? 'start';
                 _changed();
@@ -531,20 +525,16 @@ class _ServiceContentEditorState extends ConsumerState<ServiceContentEditor> {
           const SizedBox(width: 8),
           SizedBox(
             width: 120,
-            child: DropdownButtonFormField<_Question?>(
-              initialValue: d.when,
-              isExpanded: true,
-              decoration: _cell(),
+            // "always" or the question's place ("q2"): a list value cannot be null here.
+            child: SearchSelect<String>(
+              value: d.when == null ? 'always' : 'q${_questions.indexOf(d.when!)}',
               items: [
-                const DropdownMenuItem<_Question?>(value: null, child: Text('Always', style: small)),
-                for (final q in _questions)
-                  DropdownMenuItem<_Question?>(
-                    value: q,
-                    child: Text('Only when: ${q.text.text.isEmpty ? '(new question)' : q.text.text}', overflow: TextOverflow.ellipsis, style: small),
-                  ),
+                const SelectItem('always', 'Always'),
+                for (final (n, q) in _questions.indexed)
+                  SelectItem('q$n', 'Only when: ${q.text.text.isEmpty ? '(new question)' : q.text.text}'),
               ],
-              onChanged: (q) {
-                d.when = q;
+              onChanged: (v) {
+                d.when = v == null || v == 'always' ? null : _questions[int.parse(v.substring(1))];
                 d.whenAnswers = {};
                 _changed();
               },

@@ -172,7 +172,7 @@ public record ApplicationDto(
     IReadOnlyDictionary<string, string> Answers, IReadOnlyList<UploadSlot> Slots,
     int RequiredSlots, int RequiredUploaded, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
     string? AadhaarMasked = null, bool FullAadhaarKnown = false, string? CanNumber = null, string? FolderPath = null,
-    bool HasPortalForm = false);
+    bool HasPortalForm = false, bool DocumentsCompleted = false, bool AlreadyApplied = false);
 // HasPortalForm: the robot can fill this service's application form (a recorded form map exists).
 // FolderPath: where plain copies of this application's uploads are kept on this PC.
 // AadhaarMasked / FullAadhaarKnown: from the uploaded Aadhaar (the full number never leaves the server).
@@ -185,7 +185,12 @@ public record ApplicationListItem(
 
 /// A portal form shown in the app (e.g. CAN registration): its fields, the portal's own
 /// dropdown choices, the values guessed from the application, and where the steps stand.
-public record PortalFormDto(IReadOnlyList<PortalFormFieldDto> Fields, string Stage, string Message, string? CanNumber = null);
+public record PortalFormDto(IReadOnlyList<PortalFormFieldDto> Fields, string Stage, string Message, string? CanNumber = null,
+    IReadOnlyList<string>? SavedHeaders = null, IReadOnlyList<SavedRowDto>? SavedRows = null);
+// Stage "pick-saved": e-Sevai's saved applications (SavedHeaders / SavedRows) for the operator to pick one.
+
+/// One row of e-Sevai's Saved Application list: its place in the list and its cells.
+public record SavedRowDto(int Index, IReadOnlyList<string> Cells);
 // Stage: edit (check the details) > otp (OTP sent; type it) > register (OTP confirmed;
 // press Register on e-Sevai) > done (CAN created) / error.
 

@@ -32,13 +32,14 @@ public class ServiceFormService(ApplicationService applications, PortalRobotServ
 
     /// The service was already applied for with this CAN: opens the saved application on e-Sevai
     /// (Saved Application > View) and returns its form as it is, to check.
-    public async Task<OperationResult<PortalFormDto>> OpenSavedAsync(Guid applicationId, Guid userId, CancellationToken ct)
+    /// pick: the row of e-Sevai's list the operator picked in the app (after "pick-saved").
+    public async Task<OperationResult<PortalFormDto>> OpenSavedAsync(Guid applicationId, Guid userId, CancellationToken ct, int? pick = null)
     {
         var (map, error) = await MapAsync(applicationId, ct);
         if (map is null) return OperationResult<PortalFormDto>.Invalid(error!);
         var app = await applications.GetAsync(applicationId, ct);
         var values = (await applications.ApplicantValuesAsync(applicationId, userId, ct)).Value ?? [];
-        return await robot.OpenSavedApplicationAsync(map, app.Value!.ServiceCode, values.GetValueOrDefault(CanonicalKeys.NameEn), ct);
+        return await robot.OpenSavedApplicationAsync(map, app.Value!.ServiceCode, values.GetValueOrDefault(CanonicalKeys.NameEn), ct, pick);
     }
 
     public async Task<OperationResult<IReadOnlyList<PortalFormFieldDto>>> ChooseAsync(Guid applicationId, PortalFormChoiceRequest r, CancellationToken ct)

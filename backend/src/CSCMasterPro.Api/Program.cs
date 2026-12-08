@@ -55,12 +55,15 @@ builder.Services.AddScoped<DocumentIntakeService>();
 builder.Services.AddScoped<CustomerService>();
 builder.Services.AddScoped<SettingsService>();
 builder.Services.AddScoped<ServiceContentService>();
+builder.Services.AddScoped<FirstStartService>();
 builder.Services.AddScoped<ServiceAvailabilityService>();
 builder.Services.AddScoped<AadhaarDisplay>();
 builder.Services.AddScoped<ApplicationService>();
 builder.Services.AddScoped<CanStepService>();
 builder.Services.AddScoped<ServiceFormService>();
 builder.Services.AddScoped<PortalDocumentService>();
+builder.Services.AddScoped<ScanPageService>();
+builder.Services.AddHttpClient<CSCMasterPro.Infrastructure.Typing.TamilTypingService>();
 
 // Shop Agent: a tray program on the shop PC that connects out to /hubs/agent. It keeps the
 // application images on the shop PC and reads them there; only paths and details come here.
@@ -112,22 +115,34 @@ using (var scope = app.Services.CreateScope())
     // Plain copies in the application folders for uploads made before they were kept.
     await scope.ServiceProvider.GetRequiredService<ApplicationService>().CopyMissingToFoldersAsync(CancellationToken.None);
 
-    // Copy the starting question/document drafts into the tables (once per service).
-    await scope.ServiceProvider.GetRequiredService<ServiceContentService>().SeedAsync(CancellationToken.None);
+    // Reference data: the starting question/document drafts into the tables (once per service).
+    var firstStart = scope.ServiceProvider.GetRequiredService<FirstStartService>();
+    await firstStart.SeedReferenceDataAsync(CancellationToken.None);
 
-    // A brand new database gets one admin login; change its password after the first login.
-    if (!await db.Users.AnyAsync())
+    // Server setup commands (docs/deploy-vps.md): `create-admin`, `admin-status`. They run
+    // against the database and exit; the web server is not started.
+    if (AdminCommands.IsCommand(args))
+        return await AdminCommands.RunAsync(args, firstStart, app.Configuration);
+
+    // A brand new database gets one admin login, from SeedAdmin:Phone/Password. There is no
+    // password in the repository: on a server it is typed with `create-admin` (or given once
+    // as SeedAdmin__Password); only a development PC falls back to Admin@123.
+    if (!await firstStart.HasUsersAsync(CancellationToken.None))
     {
-        db.Users.Add(new User
+        var password = app.Configuration["SeedAdmin:Password"];
+        if (string.IsNullOrEmpty(password) && app.Environment.IsDevelopment()) password = "Admin@123";
+        var log = app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("FirstStart");
+        if (string.IsNullOrEmpty(password))
+            log.LogWarning("No login exists yet. Create the admin with: dotnet CSCMasterPro.Api.dll create-admin");
+        else
         {
-            Id = Guid.NewGuid(),
-            Name = "Admin",
-            Phone = builder.Configuration["SeedAdmin:Phone"] ?? "9999999999",
-            PasswordHash = PasswordHasher.Hash(builder.Configuration["SeedAdmin:Password"] ?? "Admin@123"),
-            Role = UserRole.Admin,
-            CreatedAt = DateTimeOffset.UtcNow,
-        });
-        await db.SaveChangesAsync();
+            var created = await firstStart.CreateFirstAdminAsync(
+                app.Configuration["SeedAdmin:Phone"] ?? FirstStartService.DefaultAdminPhone, password, CancellationToken.None);
+            if (created.Status == CSCMasterPro.Domain.Common.ResultStatus.Success)
+                log.LogInformation("Created the admin login {Phone}.", created.Value!.Phone);
+            else
+                log.LogError("The admin login was not created: {Error}", AdminCommands.Describe(created));
+        }
     }
 }
 
@@ -146,9 +161,11 @@ app.MapServiceEndpoints();
 app.MapApplicationEndpoints();
 app.MapPortalEndpoints();
 app.MapAgentEndpoints();
+app.MapTypingEndpoints();
 app.MapHub<AgentHub>("/hubs/agent");
 
 app.Run();
+return 0;
 
 // UIDAI's public certificate for the secure QR signature (download from uidai.gov.in
 // and set Aadhaar:QrCertificatePath). Without it the QR is read but not verified.

@@ -293,6 +293,9 @@ namespace CSCMasterPro.Infrastructure.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<bool>("AlreadyApplied")
+                        .HasColumnType("boolean");
+
                     b.Property<string>("AnswersJson")
                         .IsRequired()
                         .HasColumnType("text");
@@ -315,6 +318,9 @@ namespace CSCMasterPro.Infrastructure.Migrations
 
                     b.Property<Guid?>("CustomerId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("DocumentsCompletedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<decimal>("GovtFee")
                         .HasPrecision(12, 2)

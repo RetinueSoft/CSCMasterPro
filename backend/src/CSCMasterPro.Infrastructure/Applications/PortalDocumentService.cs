@@ -25,15 +25,17 @@ public class PortalDocumentService(
 
     /// The photo's frame as fractions of the picture (left, top, width, height); 35 : 45 in shape.
     /// Turns: quarter turns clockwise the operator gave the picture before placing the frame.
-    public record PhotoCrop(double X, double Y, double W, double H, int Turns = 0);
+    /// Angle: degrees more to straighten it (after the quarter turns).
+    public record PhotoCrop(double X, double Y, double W, double H, int Turns = 0, double Angle = 0);
 
     public static PhotoCrop? ParseCrop(string? text)
     {
         var p = (text ?? "").Split(',');
-        if (p.Length is not (4 or 5) || !p.All(v => double.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))) return null;
+        if (p.Length is not (4 or 5 or 6) || !p.All(v => double.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))) return null;
         var v = p.Select(x => double.Parse(x, System.Globalization.CultureInfo.InvariantCulture)).ToArray();
-        var turns = v.Length == 5 ? (((int)Math.Round(v[4]) % 4) + 4) % 4 : 0;
-        return v[2] > 0.02 && v[3] > 0.02 ? new PhotoCrop(v[0], v[1], v[2], v[3], turns) : null;
+        var turns = v.Length >= 5 ? (((int)Math.Round(v[4]) % 4) + 4) % 4 : 0;
+        var angle = v.Length == 6 ? Math.Clamp(v[5], -45, 45) : 0;
+        return v[2] > 0.02 && v[3] > 0.02 ? new PhotoCrop(v[0], v[1], v[2], v[3], turns, angle) : null;
     }
 
     public async Task<OperationResult<PortalDocumentsDto>> PlanAsync(Guid applicationId, Guid userId, CancellationToken ct)
@@ -201,9 +203,9 @@ public class PortalDocumentService(
             if (photo)
             {
                 // The operator's own turn of the picture comes before the frame is placed.
-                if (crop is { Turns: > 0 })
+                if (crop is not null && (crop.Turns > 0 || Math.Abs(crop.Angle) >= 0.01))
                 {
-                    using var turned = ImageTools.Rotate(pictures[0]!, 90 * crop.Turns);
+                    using var turned = ImageTools.RotateAny(pictures[0]!, 90 * crop.Turns + crop.Angle);
                     return PreparePhoto(turned, maxBytes, crop);
                 }
                 return PreparePhoto(pictures[0]!, maxBytes, crop);

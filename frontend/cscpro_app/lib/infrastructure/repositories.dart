@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:ui' show Rect;
 
 import 'package:dio/dio.dart';
 
@@ -156,6 +158,31 @@ class ApplicationRepository {
           data: FormData.fromMap({'file': MultipartFile.fromBytes(bytes, filename: fileName)})),
       (data) => Application.fromJson(data));
 
+  /// Step 1 done: all documents uploaded and checked; the operator pressed Complete.
+  Future<Application> completeDocuments(String id) => _api.call(
+      (d) => d.post('/api/applications/$id/documents/complete'), (data) => Application.fromJson(data));
+
+  /// English-to-Tamil typing: Tamil spellings for the word being typed (the last one: as typed).
+  Future<List<String>> tamilSuggestions(String word) => _api.call(
+      (d) => d.get('/api/typing/tamil', queryParameters: {'text': word}),
+      (data) => [for (final s in data as List) s as String]);
+
+  /// A scanned page with several proofs: where the cards are on it (fractions of the page).
+  Future<List<Rect>> findScanPieces(String id, String fileName, Uint8List bytes) => _api.call(
+      (d) => d.post('/api/applications/$id/scan-page/find',
+          data: FormData.fromMap({'file': MultipartFile.fromBytes(bytes, filename: fileName)})),
+      (data) => [
+            for (final b in data as List)
+              Rect.fromLTWH((b['x'] as num).toDouble(), (b['y'] as num).toDouble(), (b['w'] as num).toDouble(), (b['h'] as num).toDouble()),
+          ]);
+
+  /// Cuts the pieces out of the scanned page and saves each in its document slot.
+  Future<Application> splitScanPage(String id, String fileName, Uint8List bytes, List<Map<String, dynamic>> pieces) => _api.call(
+      (d) => d.post('/api/applications/$id/scan-page/split',
+          data: FormData.fromMap({'file': MultipartFile.fromBytes(bytes, filename: fileName), 'pieces': jsonEncode(pieces)}),
+          options: Options(receiveTimeout: const Duration(minutes: 3))),
+      (data) => Application.fromJson(data));
+
   /// Upload through the Shop Agent: the file dialog opens on the shop PC and the image
   /// stays there. Waits while the operator picks the file (up to 5 minutes).
   Future<Application> uploadViaAgent(String id, UploadSlot slot) => _api.call(
@@ -183,8 +210,15 @@ class ApplicationRepository {
           (data) => Application.fromJson(data));
 
   /// Read one upload again, turned as shown (quarter turns clockwise); stored upright.
-  Future<Application> reread(String id, String uploadId, int quarterTurns, {bool turnOnly = false}) => _api.call(
-      (d) => d.post('/api/applications/$id/files/$uploadId/reread', data: {'quarterTurns': quarterTurns, 'turnOnly': turnOnly}),
+  /// [angle]: degrees more (either way) to straighten a tilted picture.
+  /// [crop]: the part to keep, as fractions of the picture after it is turned.
+  Future<Application> reread(String id, String uploadId, int quarterTurns, {bool turnOnly = false, double angle = 0, Rect? crop}) => _api.call(
+      (d) => d.post('/api/applications/$id/files/$uploadId/reread', data: {
+            'quarterTurns': quarterTurns,
+            'turnOnly': turnOnly,
+            'angle': angle,
+            if (crop != null) ...{'cropX': crop.left, 'cropY': crop.top, 'cropW': crop.width, 'cropH': crop.height},
+          }),
       (data) => Application.fromJson(data));
 
   /// Shows the full Aadhaar of one upload once (reason required; logged).
@@ -221,6 +255,11 @@ class ApplicationRepository {
           data: {'values': values}, options: Options(receiveTimeout: const Duration(minutes: 3))),
       (data) => PortalForm.fromJson(data));
 
+  /// Wrong or expired OTP: e-Sevai's Generate OTP is pressed again.
+  Future<PortalForm> resendCanOtp(String id) => _api.call(
+      (d) => d.post('/api/applications/$id/can/register/otp/resend', options: Options(receiveTimeout: const Duration(minutes: 2))),
+      (data) => PortalForm.fromJson(data));
+
   Future<PortalForm> confirmCanOtp(String id, String otp) => _api.call(
       (d) => d.post('/api/applications/$id/can/register/otp', data: {'otp': otp}), (data) => PortalForm.fromJson(data));
 
@@ -230,8 +269,10 @@ class ApplicationRepository {
       (data) => PortalForm.fromJson(data));
 
   /// The saved application on e-Sevai (the service was already applied for with the CAN), as it is.
-  Future<PortalForm> openSavedApplication(String id) => _api.call(
-      (d) => d.post('/api/applications/$id/service-form/saved', options: Options(receiveTimeout: const Duration(minutes: 3))),
+  /// [row]: the saved application picked in the app (after stage "pick-saved").
+  Future<PortalForm> openSavedApplication(String id, {int? row}) => _api.call(
+      (d) => d.post('/api/applications/$id/service-form/saved',
+          queryParameters: {'row': ?row}, options: Options(receiveTimeout: const Duration(minutes: 3))),
       (data) => PortalForm.fromJson(data));
 
   Future<List<PortalFormField>> chooseServiceFormOption(String id, String field, String value) => _api.call(

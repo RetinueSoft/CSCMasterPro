@@ -23,6 +23,11 @@ public class Job
     /// The service application form details the operator checked (e.g. REV-101's communities
     /// and castes; field name -> portal value), so the form opens with them again.
     public string? ServiceFormJson { get; set; }
+    /// The operator pressed Complete on the documents step (all start documents checked).
+    public DateTimeOffset? DocumentsCompletedAt { get; set; }
+    /// e-Sevai said "Service Already applied with same CAN Number" for the CAN in use: the
+    /// saved application is opened instead of filling a new form.
+    public bool AlreadyApplied { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
     public List<JobStatusChange> History { get; set; } = [];

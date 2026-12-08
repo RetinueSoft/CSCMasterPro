@@ -92,18 +92,21 @@ public partial class DocumentIntakeService(
 
     /// A photo or signature turned upright by the operator (quarter turns clockwise, as shown):
     /// the stored picture is replaced by the turned one. Nothing is read from it.
-    public async Task<OperationResult> TurnAsync(Guid documentId, int quarterTurns, CancellationToken ct)
+    /// angle: degrees more (either way) to straighten a tilted picture.
+    /// crop: the part to keep, as fractions of the picture after it is turned (cut after turning).
+    public async Task<OperationResult> TurnAsync(Guid documentId, int quarterTurns, CancellationToken ct, double angle = 0, CropBox? crop = null)
     {
         var doc = await db.CustomerDocuments.FirstOrDefaultAsync(d => d.Id == documentId, ct);
         if (doc is null) return OperationResult.NotFound("Document not found.");
         if (doc.ContentType == "application/pdf") return OperationResult.Invalid("A PDF cannot be turned here.");
         var turns = ((quarterTurns % 4) + 4) % 4;
-        if (turns == 0) return OperationResult.Success();
+        if (turns == 0 && Math.Abs(angle) < 0.01 && crop is null) return OperationResult.Success();
         var bytes = await store.ReadFileAsync(doc.StoredFileName, ct);
         if (bytes is null) return OperationResult.NotFound("The file is missing on this PC.");
         var image = ImageTools.Load(bytes, applyExif: false);   // the pixels as the viewer showed them
         if (image is null) return OperationResult.Invalid("This file is not a picture that can be turned.");
-        using var turned = ImageTools.Rotate(image, turns * 90);   // disposes the original
+        image = ImageTools.RotateAny(image, turns * 90 + angle);   // disposes the original
+        using var turned = crop is null ? image : ImageTools.CropFraction(image, crop.X, crop.Y, crop.W, crop.H);
         var newName = await store.SaveFileAsync(CardReader.EncodeJpeg(turned), ct);
         store.DeleteFile(doc.StoredFileName);
         doc.StoredFileName = newName;
@@ -115,7 +118,7 @@ public partial class DocumentIntakeService(
     /// The operator turned the picture upright (quarter turns clockwise, as shown) and asked
     /// to read it again: the stored picture is replaced by the turned one and read again.
     public async Task<OperationResult<ScanResult>> RereadAsync(
-        Guid documentId, int quarterTurns, DocumentType? expected, CancellationToken ct)
+        Guid documentId, int quarterTurns, DocumentType? expected, CancellationToken ct, double angle = 0, CropBox? crop = null)
     {
         var doc = await db.CustomerDocuments.FirstOrDefaultAsync(d => d.Id == documentId, ct);
         if (doc is null) return OperationResult<ScanResult>.NotFound("Document not found.");
@@ -124,16 +127,18 @@ public partial class DocumentIntakeService(
         if (bytes is null) return OperationResult<ScanResult>.NotFound("The file is missing on this PC.");
 
         var turns = ((quarterTurns % 4) + 4) % 4;
+        var turnedByOperator = turns != 0 || Math.Abs(angle) >= 0.01 || crop is not null;
         // Turned by the operator: from the pixels as the viewer showed them (no EXIF turn).
-        var image = ImageTools.Load(bytes, applyExif: turns == 0);
+        var image = ImageTools.Load(bytes, applyExif: !turnedByOperator);
         if (image is null) return OperationResult<ScanResult>.Invalid("This file is not an image the scanner can read.");
-        if (turns != 0) image = ImageTools.Rotate(image, turns * 90);   // disposes the original
+        if (turnedByOperator) image = ImageTools.RotateAny(image, turns * 90 + angle);   // disposes the original
+        if (crop is not null) image = ImageTools.CropFraction(image, crop.X, crop.Y, crop.W, crop.H);   // of the turned picture
         using (image)
         {
             // The operator has turned it; only try other turns if they did not.
-            var read = reader.Analyse(image, expected, autoTurn: turns == 0);
+            var read = reader.Analyse(image, expected, autoTurn: !turnedByOperator);
             // Keep the picture as it was read (operator's turn, automatic turn or EXIF turn).
-            if (turns != 0 || read.Upright is not null || ImageTools.HasExifTurn(bytes))
+            if (turnedByOperator || read.Upright is not null || ImageTools.HasExifTurn(bytes))
             {
                 var newName = await store.SaveFileAsync(CardReader.EncodeJpeg(read.Upright ?? image), ct);
                 store.DeleteFile(doc.StoredFileName);
@@ -187,4 +192,13 @@ public partial class DocumentIntakeService(
 
     [GeneratedRegex(@"(?<!\d ?)\d{4} ?\d{4} ?\d{4}(?! ?\d)")]
     private static partial Regex AnyTwelveDigits();
+}
+
+/// The part of a picture the operator kept (fractions: left, top, width, height).
+public record CropBox(double X, double Y, double W, double H)
+{
+    public static CropBox? From(double? x, double? y, double? w, double? h) =>
+        x is null || y is null || w is null || h is null || w < 0.02 || h < 0.02 || (x <= 0.001 && y <= 0.001 && w >= 0.999 && h >= 0.999)
+            ? null
+            : new CropBox(Math.Clamp(x.Value, 0, 1), Math.Clamp(y.Value, 0, 1), Math.Clamp(w.Value, 0.02, 1), Math.Clamp(h.Value, 0.02, 1));
 }

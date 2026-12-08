@@ -141,7 +141,12 @@ public enum FormGuess { None, Closest, Gender, Appellation, Relationship, YesNo,
 public record FormField(
     string Name, string Label, string Selector, FormFieldKind Kind, string[] Keys,
     bool Required = false, FormGuess Guess = FormGuess.None, bool ReadOnly = false, string[]? CopyTo = null,
-    string? ShownWhen = null, string? Default = null, string? PressWhen = null, int RationMember = 0, bool Later = false);
+    string? ShownWhen = null, string? Default = null, string? PressWhen = null, int RationMember = 0, bool Later = false,
+    bool Auto = false, string[]? Reloads = null);
+// Reloads: the list e-Sevai loads again when this one changes (district > taluk > village,
+// community > caste); only then does the robot wait for it after a pick.
+// Auto: not shown in the app; the robot works it out when filling (e.g. the appellation from
+// gender and marital status: Thiru / Tmt / Selvi).
 // Default: what the app offers when nothing is known (a list: the option starting with it).
 // PressWhen: for a Button, the field that must have a value for it to be pressed.
 // RationMember: n > 0 = the n-th other family member on the ration card (the applicant left out).
@@ -169,7 +174,11 @@ public static class PortalFormMaps
     public static readonly IReadOnlyList<FormField> TnCanRegistration =
     [
         new("aadhaar", "Aadhaar Number", "[id='canreg:aadharnum']", FormFieldKind.Digits, [AadhaarKey], true),
-        new("appellation", "Appellation", "[id='canreg:appelation']", FormFieldKind.Select, [CanonicalKeys.Gender], true, FormGuess.Appellation),
+        // Not asked in the app: Thiru for a man; Tmt for a married (or widowed, separated ...) woman, Selvi if unmarried.
+        // e-Sevai loads Gender, Marital Status and Relationship only after the appellation is picked:
+        // while reading, the robot picks one from the Aadhaar gender (Thiru / Tmt) so they load.
+        new("appellation", "Appellation", "[id='canreg:appelation']", FormFieldKind.Select, [CanonicalKeys.Gender], true, FormGuess.Appellation,
+            Auto: true, Reloads: ["gender", "marital", "relation"]),
         new("nameEn", "Applicant Name", "[id='canreg:enappname']", FormFieldKind.Text, [CanonicalKeys.NameEn], true),
         new("nameTa", "விண்ணப்பதாரர் பெயர்", "[id='canreg:tnappname']", FormFieldKind.Text, [CanonicalKeys.NameTa], true),
         new("gender", "Gender / பாலினம்", "[id='canreg:genderid']", FormFieldKind.Select, [CanonicalKeys.Gender], true, FormGuess.Gender),
@@ -183,23 +192,34 @@ public static class PortalFormMaps
             [CanonicalKeys.FatherOrHusbandTa, CanonicalKeys.FatherNameTa], true),
         new("motherEn", "Mother Name", "[id='canreg:enmthname']", FormFieldKind.Text, [CanonicalKeys.MotherNameEn]),
         new("motherTa", "தாயின் பெயர்", "[id='canreg:tnmthname']", FormFieldKind.Text, []),
-        new("religion", "Religion / மதம்", "[id='canreg:religionid']", FormFieldKind.Select, [CanonicalKeys.Religion], true, FormGuess.Closest),
+        // Community loads after the religion.
+        new("religion", "Religion / மதம்", "[id='canreg:religionid']", FormFieldKind.Select, [CanonicalKeys.Religion], true, FormGuess.Closest,
+            Reloads: ["community"]),
         new("community", "Community / சாதி", "[id='canreg:communityid']", FormFieldKind.Select, [CanonicalKeys.Community], true, FormGuess.Closest),
         // Occupation: in the older JayamCSC form, not on the live form recorded 2026-12-05 (shown only if present).
         new("occupation", "Occupation / தொழில்", "[id='canreg:occupationid']", FormFieldKind.Select, []),
-        new("district", "District / மாவட்டம்", "[id='canreg:cdistrictid']", FormFieldKind.Select, [CanonicalKeys.AddressDistrict], true, FormGuess.Closest),
+        new("district", "District / மாவட்டம்", "[id='canreg:cdistrictid']", FormFieldKind.Select, [CanonicalKeys.AddressDistrict], true, FormGuess.Closest,
+            Reloads: ["taluk"]),
         new("taluk", "Taluk / வட்டம்", "[id='canreg:ctalukaid']", FormFieldKind.Select,
-            [CanonicalKeys.AddressTaluk, CanonicalKeys.AddressCity], true, FormGuess.Closest),
+            [CanonicalKeys.AddressTaluk, CanonicalKeys.AddressCity], true, FormGuess.Closest, Reloads: ["village"]),
         new("village", "Revenue Village / கிராமம்", "[id='canreg:cvillageid']", FormFieldKind.Select,
             [CanonicalKeys.AddressVillage, CanonicalKeys.AddressCity, CanonicalKeys.AddressStreet], true, FormGuess.Closest),
-        new("streetEn", "Street Name / No. / Hamlet", "[id='canreg:streetnum']", FormFieldKind.Text, [CanonicalKeys.AddressStreet], true),
-        new("streetTa", "தெரு பெயர் / எண் / குக்கிராமம்", "[id='canreg:streetnumtm']", FormFieldKind.Text, [CanonicalKeys.AddressTaStreet], true),
-        new("area", "Area or Ward No. / Name", "[id='canreg:careaward']", FormFieldKind.Text, [CanonicalKeys.AddressLocality]),
-        new("door", "Building / Door / Flat No.", "[id='canreg:buildnum']", FormFieldKind.Text, [CanonicalKeys.AddressDoor], true),
+        new("streetEn", "Street Name", "[id='canreg:streetnum']", FormFieldKind.Text, [CanonicalKeys.AddressStreet], true),
+        new("streetTa", "தெரு பெயர்", "[id='canreg:streetnumtm']", FormFieldKind.Text, [CanonicalKeys.AddressTaStreet], true),
+        new("door", "Door No.", "[id='canreg:buildnum']", FormFieldKind.Text, [CanonicalKeys.AddressDoor], true),
         new("pincode", "Pin Code / அஞ்சல் எண்", "[id='canreg:cpin']", FormFieldKind.Digits,
             [CanonicalKeys.AddressPincode, CanonicalKeys.AddressTaPincode], true),
         new("sameAddress", "Permanent address same as above", "[id='canreg:sameadd']", FormFieldKind.Check, [], Default: "true"),
         new("mobile", "Mobile Number / தொலைபேசி எண்", "[id='canreg:mobile']", FormFieldKind.Digits, [CanonicalKeys.Mobile], true),
+    ];
+
+    /// The order the CAN form is shown in the app (the robot fills in e-Sevai's order above:
+    /// district before taluk before village).
+    public static readonly string[] CanDisplayOrder =
+    [
+        "aadhaar", "nameEn", "nameTa", "gender", "marital", "dob", "relation", "relationNameEn", "relationNameTa",
+        "motherEn", "motherTa", "religion", "community", "occupation",
+        "door", "streetEn", "streetTa", "district", "taluk", "village", "pincode", "mobile", "sameAddress",
     ];
 
     /// CAN registration buttons and messages (recorded; JayamCSC used the same).
@@ -242,14 +262,14 @@ public static class PortalFormMaps
             new("village", "Revenue Village", "[id='community:cRvId']", FormFieldKind.Select, [], ReadOnly: true),
             new("mobile", "Mobile Number", "[id='community:mobileId']", FormFieldKind.Text, [], ReadOnly: true),
             new("fatherCommunity", "Father's Community", "[id='community:fcommunityid']", FormFieldKind.Select,
-                [CanonicalKeys.Community], true, FormGuess.Closest, CopyTo: ["motherCommunity", "requestedCommunity"]),
+                [CanonicalKeys.Community], true, FormGuess.Closest, Reloads: ["fatherCaste"], CopyTo: ["motherCommunity", "requestedCommunity"]),
             new("fatherCaste", "Father's Caste", "[id='community:fcastid']", FormFieldKind.Select, [CanonicalKeys.Caste], true, FormGuess.Closest,
                 CopyTo: ["motherCaste", "requestedCaste"]),
             new("motherCommunity", "Mother's Community", "[id='community:mcommunityid']", FormFieldKind.Select,
-                [CanonicalKeys.Community], true, FormGuess.Closest),
+                [CanonicalKeys.Community], true, FormGuess.Closest, Reloads: ["motherCaste"]),
             new("motherCaste", "Mother's Caste", "[id='community:mcastid']", FormFieldKind.Select, [CanonicalKeys.Caste], true, FormGuess.Closest),
             new("requestedCommunity", "Requested Community", "[id='community:reqcommunityid']", FormFieldKind.Select,
-                [CanonicalKeys.Community], true, FormGuess.Closest),
+                [CanonicalKeys.Community], true, FormGuess.Closest, Reloads: ["requestedCaste"]),
             new("requestedCaste", "Requested Caste", "[id='community:reqcateid']", FormFieldKind.Select, [CanonicalKeys.Caste], true, FormGuess.Closest),
             // Shown after the requested caste (recorded 2026-12-06): Yes = 1, No = 2. From the
             // application's answer "Does a parent or brother/sister already have a community certificate?".

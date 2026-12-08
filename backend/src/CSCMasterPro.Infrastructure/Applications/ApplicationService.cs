@@ -72,7 +72,24 @@ public class ApplicationService(
                 aadhaarDocs.Select(d => d.DocumentNumberMasked).FirstOrDefault(m => m is not null), ct),
             aadhaarDocs.Any(d => d.DocumentNumberEncrypted is not null), job.CanNumber,
             job.Documents.Count > 0 || Directory.Exists(folder.PathFor(job)) ? folder.PathFor(job) : null,
-            service is not null && PortalFormMaps.ServiceForms.ContainsKey(service.Code)));
+            service is not null && PortalFormMaps.ServiceForms.ContainsKey(service.Code),
+            job.DocumentsCompletedAt is not null, job.AlreadyApplied));
+    }
+
+    /// The operator pressed Complete on the documents step: every required start document is
+    /// uploaded (and checked by the operator). The next step (e-Sevai login) opens then.
+    public async Task<OperationResult<ApplicationDto>> CompleteDocumentsAsync(Guid id, Guid userId, CancellationToken ct)
+    {
+        var job = await db.Jobs.Include(j => j.Documents).FirstOrDefaultAsync(j => j.Id == id, ct);
+        if (job is null) return OperationResult<ApplicationDto>.NotFound("Application not found.");
+        var missing = (await SlotsAsync(job, ct)).Where(s => NeededNow(s) && s.Upload is null).ToList();
+        if (missing.Count > 0)
+            return OperationResult<ApplicationDto>.Invalid($"Still to upload: {string.Join(", ", missing.Select(s => s.Side == DocumentSide.Single ? s.Name : $"{s.Name} - {s.Side}"))}.");
+        job.DocumentsCompletedAt ??= DateTimeOffset.UtcNow;
+        job.UpdatedAt = DateTimeOffset.UtcNow;
+        db.Audit(userId, "application.documents_completed", note: $"application {id}");
+        await db.SaveChangesAsync(ct);
+        return await GetAsync(id, ct);
     }
 
     /// Uploads (or replaces) the file in one slot. Photos, signatures and PDFs are stored
@@ -306,7 +323,7 @@ public class ApplicationService(
 
     /// Read one upload again, turned as the operator shows it (quarter turns clockwise).
     /// The picture is stored turned; details the operator typed are kept.
-    public async Task<OperationResult<ApplicationDto>> RereadAsync(Guid id, Guid jobDocumentId, int quarterTurns, CancellationToken ct, bool turnOnly = false)
+    public async Task<OperationResult<ApplicationDto>> RereadAsync(Guid id, Guid jobDocumentId, int quarterTurns, CancellationToken ct, bool turnOnly = false, double angle = 0, CropBox? crop = null)
     {
         var doc = await db.JobDocuments.FirstOrDefaultAsync(d => d.Id == jobDocumentId && d.JobId == id, ct);
         if (doc is null) return OperationResult<ApplicationDto>.NotFound("Upload not found.");
@@ -315,7 +332,7 @@ public class ApplicationService(
         if (turnOnly || !await ReadsAsync(id, doc.DocumentKey, ct))
         {
             // A photo or signature (or Save after a turn: the details stay as the operator has them) is only turned and stored that way (nothing to read).
-            var turnedOk = await intake.TurnAsync(doc.CustomerDocumentId, quarterTurns, ct);
+            var turnedOk = await intake.TurnAsync(doc.CustomerDocumentId, quarterTurns, ct, angle, crop);
             if (turnedOk.Status != ResultStatus.Success) return OperationResult<ApplicationDto>.Invalid(turnedOk.Error ?? "Could not turn the picture.");
             var photoJob = await db.Jobs.FirstAsync(j => j.Id == id, ct);
             photoJob.UpdatedAt = DateTimeOffset.UtcNow;
@@ -324,7 +341,7 @@ public class ApplicationService(
                 await CopyToFolderAsync(photoJob, doc.DocumentKey, doc.Side, turnedPhoto, ct);
             return await GetAsync(id, ct);
         }
-        var scan = await intake.RereadAsync(doc.CustomerDocumentId, quarterTurns, ExpectedCard(doc.DocumentKey), ct);
+        var scan = await intake.RereadAsync(doc.CustomerDocumentId, quarterTurns, ExpectedCard(doc.DocumentKey), ct, angle, crop);
         if (scan.Status != ResultStatus.Success) return Fail<ApplicationDto>(scan);
 
         var typed = (JsonSerializer.Deserialize<List<ExtractedField>>(doc.FieldsJson, Json) ?? [])
@@ -506,11 +523,13 @@ public class ApplicationService(
         await db.SaveChangesAsync(ct);
     }
 
-    public async Task<OperationResult> SaveCanAsync(Guid id, string? canNumber, CancellationToken ct)
+    /// alreadyApplied: e-Sevai said this service was already applied for with this CAN.
+    public async Task<OperationResult> SaveCanAsync(Guid id, string? canNumber, CancellationToken ct, bool alreadyApplied = false)
     {
         var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == id, ct);
         if (job is null) return OperationResult.NotFound("Application not found.");
         job.CanNumber = string.IsNullOrWhiteSpace(canNumber) ? null : canNumber.Trim();
+        job.AlreadyApplied = alreadyApplied;
         job.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
         return OperationResult.Success();

@@ -27,7 +27,8 @@ public sealed partial class PortalRobotService
         {
             if (await CanFormPageAsync() is not { } page)
                 return OperationResult<PortalFormDto>.Conflict("The CAN registration form is not open. Press Register new CAN.");
-            var fields = await ReadFieldsAsync(page, CanForm, profile, saved, ct);
+            var fields = (await ReadFieldsAsync(page, CanForm, profile, saved, ct))
+                .OrderBy(f => Array.IndexOf(PortalFormMaps.CanDisplayOrder, f.Name) is var i and >= 0 ? i : int.MaxValue).ToList();
             return OperationResult<PortalFormDto>.Success(new PortalFormDto(fields, "edit",
                 "Check every detail (empty ones are needed), then press Fill e-Sevai and send OTP."));
         }
@@ -78,6 +79,15 @@ public sealed partial class PortalRobotService
                 return OperationResult<PortalFormDto>.Success(new PortalFormDto([], "edit", $"Could not fill: {string.Join(", ", problems)}."));
             // Messages left from an earlier try are not judged: only what Generate OTP brings.
 
+            // The OTP was already sent (details changed afterwards): e-Sevai still shows the OTP box,
+            // so the OTP the citizen got is typed there; no second OTP.
+            if (await page.Locator(PortalFormMaps.CanRegOtpBox).First.IsVisibleAsync())
+            {
+                logger.LogInformation("CAN form filled again; the OTP was already sent");
+                return OperationResult<PortalFormDto>.Success(new PortalFormDto([], "otp",
+                    "Details updated on e-Sevai. The OTP was already sent to the applicant's mobile: type it below."));
+            }
+
             logger.LogInformation("CAN form filled; pressing Generate OTP");
             var generate = page.Locator(PortalFormMaps.GenerateOtpButton).First;
             if (await generate.CountAsync() == 0)
@@ -125,19 +135,75 @@ public sealed partial class PortalRobotService
                 return OperationResult<PortalFormDto>.Conflict("The CAN registration form is not open.");
             var box = page.Locator(PortalFormMaps.CanRegOtpBox).First;
             if (!await box.IsVisibleAsync()) return OperationResult<PortalFormDto>.Conflict("The OTP box is not on the form. Send the OTP first.");
+            // Messages already on the page (e.g. from an earlier Register) are not this answer.
+            var earlier = (await CanAnswersAsync(page)).ToHashSet();
             _lastDialog = null;
             await box.FillAsync(new string(otp.Where(char.IsDigit).ToArray()));
             await page.Locator(PortalFormMaps.ConfirmOtpButton).First.ClickAsync();
             logger.LogInformation("Confirm OTP pressed on the CAN form");
             await SettleAsync(page);
-            var errors = await PortalMessagesAsync(page);
+
+            // e-Sevai answers a wrong OTP with an alert or a (red) message: wait a moment for it.
+            List<string> errors = [];
+            for (var waited = 0; waited < 3000 && errors.Count == 0; waited += 500)
+            {
+                errors = [.. (await CanAnswersAsync(page)).Where(t => !earlier.Contains(t))];
+                if (_lastDialog is { Length: > 0 } alert && IsErrorText(alert)) errors.Insert(0, alert);
+                if (errors.Count == 0) await Task.Delay(500, ct);
+            }
+            logger.LogInformation("Confirm OTP answer: {Answer}", errors.Count > 0 ? string.Join(" | ", errors) : "(none: taken as accepted)");
             return OperationResult<PortalFormDto>.Success(errors.Count > 0
-                ? new PortalFormDto([], "otp", string.Join(" ", errors))
+                ? new PortalFormDto([], "otp", $"e-Sevai did not accept the OTP: {string.Join(" ", errors.Distinct())} Type it again, or press Send OTP again.")
                 : new PortalFormDto([], "register", "OTP confirmed. Check the e-Sevai details, then press Register on e-Sevai."));
         }
         catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
         {
             return OperationResult<PortalFormDto>.Invalid($"Could not confirm the OTP: {ex.Message.Split('\n')[0]}");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// What e-Sevai says on the CAN form now: its messages and red error texts.
+    private async Task<List<string>> CanAnswersAsync(IPage page) =>
+        [.. (await PortalMessagesAsync(page))
+            .Concat(await RedTextsAsync(page))
+            .Concat(await TextOfAsync(page, PortalFormMaps.CanRegFailedMessage) is { Length: > 0 } f ? [f] : [])
+            .Where(IsErrorText).Distinct()];
+
+    /// The OTP was wrong or has expired: e-Sevai's Generate OTP is pressed again (only when the
+    /// operator pressed "Send OTP again"); the OTP box is emptied for the new one.
+    public async Task<OperationResult<PortalFormDto>> ResendCanOtpAsync(CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (await CanFormPageAsync() is not { } page)
+                return OperationResult<PortalFormDto>.Conflict("The CAN registration form is not open.");
+            var generate = page.Locator(PortalFormMaps.GenerateOtpButton).First;
+            if (!await generate.IsVisibleAsync() || !await generate.IsEnabledAsync())
+                return OperationResult<PortalFormDto>.Success(new PortalFormDto([], "otp",
+                    "e-Sevai does not offer Generate OTP now. Look at the e-Sevai window, or Register new CAN again."));
+            var earlier = (await CanAnswersAsync(page)).ToHashSet();
+            _lastDialog = null;
+            await generate.ClickAsync();
+            logger.LogInformation("Generate OTP pressed again on the CAN form");
+            await SettleAsync(page);
+            var otpBox = page.Locator(PortalFormMaps.CanRegOtpBox).First;
+            try { await otpBox.WaitForAsync(new() { State = WaitForSelectorState.Visible, Timeout = 15000 }); }
+            catch (TimeoutException) { /* read the messages below */ }
+            var errors = (await CanAnswersAsync(page)).Where(t => !earlier.Contains(t)).ToList();
+            if (_lastDialog is { Length: > 0 } alert && IsErrorText(alert)) errors.Insert(0, alert);
+            if (await otpBox.IsVisibleAsync()) await otpBox.FillAsync("");
+            return OperationResult<PortalFormDto>.Success(new PortalFormDto([], "otp", errors.Count > 0
+                ? string.Join(" ", errors)
+                : "A new OTP was sent to the applicant's mobile. Type it below."));
+        }
+        catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
+        {
+            return OperationResult<PortalFormDto>.Invalid($"Could not send the OTP again: {ex.Message.Split('\n')[0]}");
         }
         finally
         {
@@ -189,6 +255,10 @@ public sealed partial class PortalRobotService
                 if (Regex.IsMatch(text, @"already\s*regist", RegexOptions.IgnoreCase) &&
                     Regex.Match(text, @"(?<!\d)\d{13}(?!\d)") is { Success: true } existing)
                     return OperationResult<PortalFormDto>.Success(new PortalFormDto([], "exists", text, existing.Value));
+                // "Please Enter Mobile Number and verify OTP": the OTP was not accepted (wrong or expired).
+                if (Regex.IsMatch(text, @"\bOTP\b", RegexOptions.IgnoreCase))
+                    return OperationResult<PortalFormDto>.Success(new PortalFormDto([], "otp",
+                        $"e-Sevai did not accept the OTP (wrong or expired): type it again, or press Send OTP again. (e-Sevai: {text})"));
                 return OperationResult<PortalFormDto>.Success(new PortalFormDto([], "register", text));
             }
 
@@ -245,10 +315,27 @@ public sealed partial class PortalRobotService
         IReadOnlyDictionary<string, string> profile, IReadOnlyDictionary<string, string>? saved, CancellationToken ct)
     {
         var fields = new List<PortalFormFieldDto>();
+        var pickedNow = new HashSet<string>();   // lists picked during this read (their next list is loading)
         foreach (var f in map)
         {
             ct.ThrowIfCancellationRequested();
-            if (f.Kind == FormFieldKind.Button) continue;   // pressed by the robot, not shown
+            if (f.Auto && f.Guess == FormGuess.Appellation && f.Reloads is not null)
+            {
+                // Not shown, but the lists after it load only once it is picked: pick one from the
+                // Aadhaar gender now (the right one, Tmt or Selvi, is set when filling).
+                var appellationList = page.Locator(f.Selector).First;
+                var choices = await appellationList.IsVisibleAsync() ? await WaitForOptionsAsync(appellationList, TimeSpan.FromSeconds(2)) : [];
+                var g = profile.GetValueOrDefault(CanonicalKeys.Gender) ?? "";
+                var first = g.StartsWith('M') ? Option(choices, "Thiru") : g.StartsWith('F') ? Option(choices, "Tmt") : null;
+                first ??= choices.Count > 0 ? choices[0].Value : null;
+                if (first is not null && await appellationList.InputValueAsync() != first)
+                {
+                    await appellationList.SelectOptionAsync(new SelectOptionValue { Value = first });
+                    pickedNow.Add(f.Name);
+                    await SettleListsAsync(page);
+                }
+            }
+            if (f.Kind == FormFieldKind.Button || f.Auto) continue;   // pressed / worked out by the robot, not shown
             // The portal no longer has it (e.g. occupation); fields shown after an answer may come later.
             if (f.ShownWhen is null && !f.Later && f.Kind != FormFieldKind.Radio && !await OnPageAsync(page, f)) continue;
             if (f.ReadOnly)
@@ -276,14 +363,19 @@ public sealed partial class PortalRobotService
                 continue;
             }
             var select = page.Locator(f.Selector).First;
+            // A list loaded from one just picked (taluk after district) gets time to load; others
+            // a moment only (a list that is empty now stays empty until its parent is picked).
+            var reloading = map.Any(x => x.Reloads?.Contains(f.Name) == true && pickedNow.Contains(x.Name));
             var options = await select.IsVisibleAsync()
-                ? await WaitForOptionsAsync(select, TimeSpan.FromSeconds(f.Guess == FormGuess.None ? 2 : 4))
+                ? await WaitForOptionsAsync(select, TimeSpan.FromSeconds(reloading ? 5 : f.Guess == FormGuess.None ? 1 : 2))
                 : [];
             var choice = known is not null && options.Any(o => o.Value == known) ? known : GuessOption(f, options, profile);
             if (choice is not null && await select.InputValueAsync() != choice)
             {
                 await select.SelectOptionAsync(new SelectOptionValue { Value = choice });
+                pickedNow.Add(f.Name);
                 await SettleListsAsync(page);
+                await MakeSureLoadedAsync(page, map, f, choice, null, ct);
             }
             fields.Add(new(f.Name, f.Label, "select", choice, options.Select(o => new FormOptionDto(o.Value, o.Text)).ToList(), f.Required));
         }
@@ -296,17 +388,16 @@ public sealed partial class PortalRobotService
     {
         var f = map.FirstOrDefault(x => x.Name == field && x.Kind is FormFieldKind.Select or FormFieldKind.Radio && !x.ReadOnly);
         if (f is null) return null;
-        var index = map.ToList().IndexOf(f);
-        var next = map.Skip(index + 1).FirstOrDefault(x => x.Kind == FormFieldKind.Select && !x.ReadOnly);
+        // Only a list that e-Sevai loads again from this one (district > taluk) is waited for.
+        var next = f.Reloads is null ? null : map.FirstOrDefault(x => x.Name == f.Reloads[0]);
         var before = next is null ? null : await OptionTextsAsync(page.Locator(next.Selector).First);
         if (f.Kind == FormFieldKind.Radio) await ClickRadioAsync(page, f.Selector, value);
-        else await page.Locator(f.Selector).First.SelectOptionAsync(new SelectOptionValue { Value = value });
-        await SettleListsAsync(page);
-        if (next is not null && before is not null)
+        else
         {
-            var until = DateTime.UtcNow.AddSeconds(5);
-            while (DateTime.UtcNow < until && await OptionTextsAsync(page.Locator(next.Selector).First) == before)
-                await Task.Delay(300, ct);
+            var was = await page.Locator(f.Selector).First.InputValueAsync();
+            await page.Locator(f.Selector).First.SelectOptionAsync(new SelectOptionValue { Value = value });
+            await SettleListsAsync(page);
+            await MakeSureLoadedAsync(page, map, f, value, was == value ? null : before, ct);
         }
         if (f.CopyTo is { Length: > 0 }) await CopyChoicesAsync(page, map, ct);
         var lists = new List<PortalFormFieldDto>();
@@ -320,8 +411,8 @@ public sealed partial class PortalRobotService
             if (other.Name != f.Name && map.Count(x => x.Selector == other.Selector) > 1) continue;
             var select = page.Locator(other.Selector).First;
             if (!await select.IsVisibleAsync()) continue;
-            var later = map.ToList().IndexOf(other) > index;   // may still be loading
-            var options = await WaitForOptionsAsync(select, TimeSpan.FromSeconds(later ? 3 : 0));
+            var loading = f.Reloads?.Contains(other.Name) == true;   // may still be loading
+            var options = await WaitForOptionsAsync(select, TimeSpan.FromSeconds(loading ? 3 : 0));
             lists.Add(new(other.Name, other.Label, "select", await select.InputValueAsync() is { Length: > 0 } v ? v : null,
                 options.Select(o => new FormOptionDto(o.Value, o.Text)).ToList(), other.Required));
         }
@@ -378,6 +469,15 @@ public sealed partial class PortalRobotService
                 logger.LogInformation("Form button {Field}: pressed", f.Name);
                 continue;
             }
+            if (f.Auto && f.Guess == FormGuess.Appellation)
+            {
+                var appellation = await AppellationAsync(page, map, f, values);
+                var picked = appellation is not null && await PickValueAsync(page, f.Selector, appellation);
+                if (picked) await SettleListsAsync(page);   // e-Sevai may fill the gender from it
+                else problems.Add($"{f.Label} (pick Gender and Marital Status)");
+                logger.LogInformation("Form field {Field}: {Result}", f.Name, picked ? "filled (worked out)" : "NOT filled");
+                continue;
+            }
             var value = values.GetValueOrDefault(f.Name)?.Trim() ?? "";
             if (value.Length == 0 && f.Kind != FormFieldKind.Check) continue;
             if (f.Later)
@@ -388,20 +488,49 @@ public sealed partial class PortalRobotService
             }
             else if (f.ShownWhen is null && !await OnPageAsync(page, f)) continue;
             if (f.ShownWhen is { } rule && values.GetValueOrDefault(rule.Split('=')[0]) is { } answer && !await ShownForAsync(page, map, rule, answer)) continue;
+            // A list others load from (district > taluk): what the next list shows before the pick.
+            var nextList = f.Kind == FormFieldKind.Select && f.Reloads is { Length: > 0 } r ? map.FirstOrDefault(x => x.Name == r[0]) : null;
+            var beforePick = nextList is null || await page.Locator(f.Selector).First.InputValueAsync() == value
+                ? null : await OptionTextsAsync(page.Locator(nextList.Selector).First);
             var ok = f.Kind switch
             {
-                FormFieldKind.Text => await TypeAsync(page, f.Selector, value),
-                FormFieldKind.Digits => await TypeAsync(page, f.Selector, new string(value.Where(char.IsDigit).ToArray())),
+                FormFieldKind.Text => await TypeOrKeptAsync(page, f.Selector, value),
+                FormFieldKind.Digits => await TypeOrKeptAsync(page, f.Selector, new string(value.Where(char.IsDigit).ToArray())),
                 FormFieldKind.Date => await SetDateAsync(page, f.Selector, value),
                 FormFieldKind.Check => await TickAsync(page, f.Selector, value == "true"),
                 FormFieldKind.Radio => await ClickRadioAsync(page, f.Selector, value),
                 _ => await PickValueAsync(page, f.Selector, value),
             };
             if (ok && f.Kind is FormFieldKind.Radio or FormFieldKind.Check) await SettleListsAsync(page);   // may show more fields
-            if (!ok && f.Kind != FormFieldKind.Check) problems.Add(f.Label);
+            if (ok && nextList is not null) await MakeSureLoadedAsync(page, map, f, value, beforePick, ct);
+            if (!ok && f.Kind != FormFieldKind.Check)
+                problems.Add(f.Kind is FormFieldKind.Text or FormFieldKind.Digits && !await page.Locator(f.Selector).First.IsEditableAsync()
+                    ? $"{f.Label} (e-Sevai has locked it{(f.Selector == PortalFormMaps.TnCanRegistration.First(x => x.Name == "mobile").Selector ? " after sending the OTP: Register new CAN again to use another number" : "")})"
+                    : f.Label);
             logger.LogInformation("Form field {Field}: {Result}", f.Name, ok ? "filled" : "NOT filled");
         }
         return problems;
+    }
+
+    /// The appellation from the gender and marital status the operator picked: Thiru for a man;
+    /// for a woman Selvi when unmarried, else Tmt. Null when it cannot be told (gender not given,
+    /// a woman's marital status not given, or another gender).
+    private static async Task<string?> AppellationAsync(IPage page, IReadOnlyList<FormField> map, FormField f, IReadOnlyDictionary<string, string> values)
+    {
+        async Task<string?> TextOf(string name)
+        {
+            var field = map.FirstOrDefault(x => x.Name == name);
+            var value = values.GetValueOrDefault(name);
+            if (field is null || string.IsNullOrWhiteSpace(value)) return null;
+            var options = await WaitForOptionsAsync(page.Locator(field.Selector).First, TimeSpan.FromSeconds(2));
+            return options.FirstOrDefault(o => o.Value == value).Text?.Trim();
+        }
+        var gender = await TextOf("gender");
+        var marital = await TextOf("marital");
+        var choices = await WaitForOptionsAsync(page.Locator(f.Selector).First, TimeSpan.FromSeconds(3));
+        if (gender?.StartsWith("Male", StringComparison.OrdinalIgnoreCase) == true) return Option(choices, "Thiru");
+        if (gender?.StartsWith("Female", StringComparison.OrdinalIgnoreCase) != true || string.IsNullOrWhiteSpace(marital)) return null;
+        return marital.StartsWith("Unmarried", StringComparison.OrdinalIgnoreCase) ? Option(choices, "Selvi") : Option(choices, "Tmt");
     }
 
     /// Is a "field=Text" rule met by the answer given (its option's text starts with Text)?
@@ -671,6 +800,51 @@ public sealed partial class PortalRobotService
     {
         await Task.Delay(400);
         await WaitLoadAsync(page);
+    }
+
+    /// After a list that others load from was picked (district > taluk > village): e-Sevai
+    /// sometimes misses the pick and leaves the next list empty (or with the old choices). Then
+    /// it is picked again, as a person would: "Please Select" first, then the value; twice at most.
+    /// before: the next list's choices before the pick (null: only an empty list counts as missed).
+    private async Task MakeSureLoadedAsync(IPage page, IReadOnlyList<FormField> map, FormField f, string value, string? before, CancellationToken ct)
+    {
+        if (f.Kind != FormFieldKind.Select || f.Reloads is not { Length: > 0 }) return;
+        var next = map.FirstOrDefault(x => x.Name == f.Reloads[0]);
+        if (next is null) return;
+        var list = page.Locator(next.Selector).First;
+        var parent = page.Locator(f.Selector).First;
+        for (var attempt = 0; ; attempt++)
+        {
+            var until = DateTime.UtcNow.AddSeconds(5);
+            while (true)
+            {
+                if (!await list.IsVisibleAsync()) return;   // not on this form
+                var loaded = (await WaitForOptionsAsync(list, TimeSpan.Zero)).Count > 0;
+                if (loaded && (before is null || await OptionTextsAsync(list) != before)) return;
+                if (DateTime.UtcNow > until) break;
+                await Task.Delay(300, ct);
+            }
+            if (attempt == 2)
+            {
+                logger.LogWarning("{Next} still not loaded after picking {Field} three times", next.Name, f.Name);
+                return;
+            }
+            logger.LogInformation("{Next} did not load after {Field}: picking {Field} again", next.Name, f.Name, f.Name);
+            await parent.SelectOptionAsync(new SelectOptionValue { Index = 0 });
+            await SettleListsAsync(page);
+            await parent.SelectOptionAsync(new SelectOptionValue { Value = value });
+            await SettleListsAsync(page);
+        }
+    }
+
+    /// Types a value; a box e-Sevai has locked (e.g. the mobile number once the OTP is sent) counts
+    /// as filled when it already holds that value.
+    private static async Task<bool> TypeOrKeptAsync(IPage page, string selector, string value)
+    {
+        var box = page.Locator(selector).First;
+        if (await box.CountAsync() > 0 && !await box.IsEditableAsync())
+            return (await box.InputValueAsync()).Trim() == value.Trim();
+        return await TypeAsync(page, selector, value);
     }
 
     private async Task<bool> PickValueAsync(IPage page, string selector, string value)

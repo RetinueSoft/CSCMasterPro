@@ -19,6 +19,9 @@ Sibling repos follow the same patterns: `../IDManageraNew` (Clean Architecture,
   REV-101) it is "Fill and Submit on e-Sevai", pressed after checking the form in the app.
   For the document upload page it is "Upload and go to payment", pressed after the operator checked each prepared picture is readable: the robot uploads and opens e-Sevai's payment page. Pay stays with the operator.
 - ID images and Aadhaar data stay on the shop PC: no cloud OCR or upload.
+- Exception (decided by the shop 2026-12-08): English-to-Tamil typing in Tamil boxes sends only
+  the word being typed (English letters, no digits) through our server to Google Input Tools
+  (`TamilTypingService`). Nothing read from ID cards is sent; never widen this.
 - Store Aadhaar numbers masked; the full number only in the encrypted column, with
   each use logged.
 - Portal passwords and bank account numbers (Config page, `SettingsService`) are

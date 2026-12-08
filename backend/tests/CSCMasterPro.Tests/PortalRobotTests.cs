@@ -285,10 +285,10 @@ public class PortalRobotTests : IAsyncLifetime
         <html><body><h1>CAN registration</h1>
         <span style="color:red">Note: fields marked * are mandatory</span>
         <input id="canreg:aadharnum" maxlength="12" />
-        <select id="canreg:appelation"><option value="">Please Select</option><option value="1">Selvi / செல்வி</option><option value="2">Thiru / திரு</option></select>
+        <select id="canreg:appelation" onchange="later('canreg:maritalid', [['U','Unmarried'],['MA','Married']])"><option value="">Please Select</option><option value="1">Selvi / செல்வி</option><option value="2">Thiru / திரு</option></select>
         <input id="canreg:enappname" maxlength="100" /> <input id="canreg:tnappname" />
         <select id="canreg:genderid"><option value="">Please Select</option></select>
-        <select id="canreg:maritalid"><option value="">Please Select</option><option value="U">Unmarried</option><option value="MA">Married</option></select>
+        <select id="canreg:maritalid"><option value="">Please Select</option></select>
         <input id="canreg:dobInputDate" maxlength="10" readonly />
         <select id="canreg:relation"><option value="">Please Select</option><option value="F">Father</option><option value="H">Husband</option></select>
         <input id="canreg:enfatname" maxlength="100" /> <input id="canreg:tnfatname" />
@@ -319,7 +319,10 @@ public class PortalRobotTests : IAsyncLifetime
               s.innerHTML = '<option value="">Please Select</option>' + items.map(function (i) { return '<option value="' + i[0] + '">' + i[1] + '</option>'; }).join('');
             }, 700);
           }
+          // Like e-Sevai on a bad moment: the first district pick loads nothing.
+          var missed = false;
           function district(v) {
+            if (!missed && v) { missed = true; return; }
             later('canreg:ctalukaid', v === '20' ? [['41','Orathanadu']] : [['31','Mannargudi'],['32','Thiruthuraipoondi']]);
           }
           setTimeout(function () {
@@ -332,8 +335,11 @@ public class PortalRobotTests : IAsyncLifetime
             }
             document.getElementById('errors').innerHTML = '';
             document.getElementById('otpArea').style.display = 'inline';
+            document.getElementById('canreg:mobile').disabled = true;   // like e-Sevai once the OTP is sent
           }
           function confirmOtp() {
+            // A wrong OTP answered with an alert only (no message on the page).
+            if (document.getElementById('canreg:otp_id').value === '222222') { window.otpOk = false; alert('Invalid OTP. Please try again'); return; }
             var ok = document.getElementById('canreg:otp_id').value === '654321';
             document.getElementById('errors').innerHTML = ok ? '' : '<span class="rf-msg-det">Invalid OTP</span>';
             window.otpOk = ok;
@@ -342,7 +348,7 @@ public class PortalRobotTests : IAsyncLifetime
               'Aadhaar Number/Ration Card, Name and Date of Birth fields should not be editable once it is registered.';
           }
           function register() {
-            if (!window.otpOk) { document.getElementById('errors').innerHTML = '<span class="rf-msg-det">Verify OTP</span>'; return; }
+            if (!window.otpOk) { document.getElementById('errors').innerHTML = '<span class="rf-msg-det">Please Enter Mobile Number and verify OTP</span>'; return; }
             if (document.getElementById('canreg:aadharnum').value === '345678901234') {
               setTimeout(function () {
                 document.getElementById('done').innerHTML = '<span style="color:red">Can already register with Aadhaar Number:1330000000555</span>';
@@ -375,10 +381,13 @@ public class PortalRobotTests : IAsyncLifetime
         var form = (await _robot.OpenCanFormAsync(profile, null, default)).Value!;
         var f = form.Fields.ToDictionary(x => x.Name);
         Assert.Equal("edit", form.Stage);
-        Assert.Equal(("2", "M1", "F"), (f["appellation"].Value, f["gender"].Value, f["relation"].Value));   // Thiru, Male (late list), Father
+        Assert.Equal(("M1", "F"), (f["gender"].Value, f["relation"].Value));   // Male (late list), Father
+        Assert.False(f.ContainsKey("appellation"));                           // not asked: worked out when filling
         Assert.Equal(("21", "31", "502"), (f["district"].Value, f["taluk"].Value, f["village"].Value));    // Tiruvarur > Mannargudi > Keelapalayam - II
         Assert.Contains(f["taluk"].Options!, o => o.Text == "Thiruthuraipoondi");                         // loaded after the district
         Assert.Null(f["marital"].Value);                                                                    // the operator picks
+        Assert.Contains(f["marital"].Options!, o => o.Text == "Married");   // loaded after the robot picked an appellation
+        Assert.Equal(["district", "taluk", "village"], form.Fields.SkipWhile(x => x.Name != "district").Take(3).Select(x => x.Name));
         Assert.False(f.ContainsKey("occupation"));                                                          // not on the live form
         Assert.Equal(("1992-08-15", "614001", "true"), (f["dob"].Value, f["pincode"].Value, f["sameAddress"].Value));
 
@@ -399,11 +408,37 @@ public class PortalRobotTests : IAsyncLifetime
         var sent = (await _robot.FillCanAndSendOtpAsync(values, default)).Value!;
         Assert.True(sent.Stage == "otp", sent.Message);
 
+        // "Change details" after the OTP was sent: the details are filled again; the mobile box is
+        // locked by e-Sevai (same number: fine) and the OTP box is still there: no second OTP.
+        values["streetEn"] = "GANDHI STREET NORTH";
+        var again = (await _robot.FillCanAndSendOtpAsync(values, default)).Value!;
+        Assert.True(again.Stage == "otp", again.Message);
+        Assert.Contains("already sent", again.Message);
+        values["mobile"] = "9000000000";   // another number: e-Sevai has locked the box
+        var locked = (await _robot.FillCanAndSendOtpAsync(values, default)).Value!;
+        Assert.Equal("edit", locked.Stage);
+        Assert.Contains("locked", locked.Message);
+        values["mobile"] = "9876543210";
+
+        // A wrong OTP answered only by an alert: still the OTP step, with e-Sevai's words.
+        var alerted = (await _robot.ConfirmCanOtpAsync("222222", default)).Value!;
+        Assert.Equal("otp", alerted.Stage);
+        Assert.Contains("Invalid OTP", alerted.Message);
+        // Register while the OTP is not verified: back to the OTP step (not "Register again").
+        var notVerified = (await _robot.SubmitCanRegistrationAsync(default)).Value!;
+        Assert.Equal("otp", notVerified.Stage);
+        Assert.Contains("did not accept the OTP", notVerified.Message);
+        // Send OTP again: Generate OTP once more.
+        var resent = (await _robot.ResendCanOtpAsync(default)).Value!;
+        Assert.Equal("otp", resent.Stage);
+        Assert.Contains("new OTP", resent.Message);
+
         var page = _robot.Page!;
         async Task<string> V(string id) => await page.InputValueAsync($"[id='{id}']");
         Assert.Equal(("234567890123", "Ravi Kumar", "15/08/1992"), (await V("canreg:aadharnum"), await V("canreg:enappname"), await V("canreg:dobInputDate")));
         Assert.Equal(("21", "31", "502", "MA"), (await V("canreg:cdistrictid"), await V("canreg:ctalukaid"), await V("canreg:cvillageid"), await V("canreg:maritalid")));
         Assert.True(await page.IsCheckedAsync("[id='canreg:sameadd']"));
+        Assert.Equal("2", await V("canreg:appelation"));   // Thiru: a man
 
         // 4. OTP typed by the operator.
         Assert.Equal("otp", (await _robot.ConfirmCanOtpAsync("111111", default)).Value!.Stage);
@@ -427,8 +462,9 @@ public class PortalRobotTests : IAsyncLifetime
         await _robot.RegisterCanAsync("tn.esevai", default);
         await _robot.OpenCanFormAsync(new Dictionary<string, string>(), null, default);
 
-        Assert.Equal("otp", (await _robot.FillCanAndSendOtpAsync(
-            new Dictionary<string, string> { ["aadhaar"] = "345678901234", ["mobile"] = "9876543210" }, default)).Value!.Stage);
+        Assert.Equal("otp", (await _robot.FillCanAndSendOtpAsync(new Dictionary<string, string>
+            { ["aadhaar"] = "345678901234", ["mobile"] = "9876543210", ["gender"] = "F1", ["marital"] = "U" }, default)).Value!.Stage);
+        Assert.Equal("1", await _robot.Page!.InputValueAsync("[id='canreg:appelation']"));   // Selvi: an unmarried woman
         Assert.Equal("register", (await _robot.ConfirmCanOtpAsync("654321", default)).Value!.Stage);
 
         var result = (await _robot.SubmitCanRegistrationAsync(default)).Value!;
@@ -700,6 +736,58 @@ public class PortalRobotTests : IAsyncLifetime
         Assert.Equal("2", await _robot.Page.InputValueAsync("[id='incme:totalFamilyMember']"));
 
         Assert.Equal("done", (await _robot.SubmitServiceFormAsync(map, default)).Value!.Stage);
+    }
+
+    // A saved-applications list (not recorded yet): the menu shows a table of rows with a choice
+    // button each; View appears once a row is picked and opens that application's form.
+    private const string SavedPage = """
+        <html><head><title>Saved</title></head><body><h1>e-Sevai</h1>
+        <a href="#" onclick="document.getElementById('list').style.display='';return false;">Saved Application</a>
+        <div id="list" style="display:none"><table>
+          <tr><th></th><th>Application No</th><th>Service</th><th>Applicant</th></tr>
+          <tr><td><input type="radio" name="r" onclick="pick()" /></td><td>A-1</td><td>REV-109 Widow Certificate</td><td>Lakshmi</td></tr>
+          <tr><td><input type="radio" name="r" onclick="pick()" /></td><td>A-2</td><td>REV-109 Widow Certificate</td><td>Lakshmi</td></tr>
+          <tr><td><input type="radio" name="r" onclick="pick()" /></td><td>A-3</td><td>REV-103 Income Certificate</td><td>Kumar</td></tr>
+        </table></div>
+        <div id="view"></div>
+        <script>
+          function pick() {
+            var rows = [...document.querySelectorAll('input[type=radio]')];
+            var i = rows.findIndex(r => r.checked);
+            document.getElementById('view').innerHTML = '<button onclick="location.href=\'widow.html?app=' + (i + 1) + '\'">View</button>';
+          }
+        </script></body></html>
+        """;
+
+    [Fact]
+    public async Task Saved_applications_that_are_not_one_clear_row_are_listed_and_the_picked_one_opens()
+    {
+        File.WriteAllText(Path.Combine(_dir, "saved.html"), SavedPage);
+        File.WriteAllText(Path.Combine(_dir, "widow.html"), WidowPage);
+        await _robot.RunLoginAsync("tn.esevai", LocalMap(), Creds, default);
+        await _robot.SubmitCaptchaAsync("tn.esevai", "GOOD", default);
+        await _robot.Page!.GotoAsync(new Uri(Path.Combine(_dir, "saved.html")).AbsoluteUri);
+        var map = PortalFormMaps.ServiceForms["REV-109"];
+
+        // Two saved REV-109 applications for Lakshmi: listed for the operator, nothing opened.
+        var list = (await _robot.OpenSavedApplicationAsync(map, "REV-109", "Lakshmi", default)).Value!;
+        Assert.Equal("pick-saved", list.Stage);
+        Assert.Equal([0, 1], list.SavedRows!.Select(r => r.Index));
+        Assert.Contains("Application No", list.SavedHeaders!);
+        Assert.Contains("A-2", list.SavedRows![1].Cells);
+
+        // No row with the applicant's name: that service's rows are listed.
+        var other = (await _robot.OpenSavedApplicationAsync(map, "REV-109", "Meena", default)).Value!;
+        Assert.Equal("pick-saved", other.Stage);
+        Assert.Equal(2, other.SavedRows!.Count);
+
+        // The operator picked the second one: it opens and its form is read.
+        var openedR = await _robot.OpenSavedApplicationAsync(map, "REV-109", "Lakshmi", default, pick: 1);
+        Assert.True(openedR.Status == ResultStatus.Success, openedR.Error);
+        var opened = openedR.Value!;
+        Assert.Equal("review", opened.Stage);
+        Assert.Contains("app=2", _robot.Page!.Url);
+        Assert.Contains(opened.Fields, f => f.Name == "appName" && f.Value == "Lakshmi");
     }
 
     // Shaped like the recorded uploadDocs.xhtml: document type list, document number, a hidden

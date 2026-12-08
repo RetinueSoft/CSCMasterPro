@@ -75,6 +75,10 @@ public class ApplicationTests : IDisposable
         await using var _ = db;
         var a = (await apps.CreateAsync(new CreateApplicationRequest("REV-103", Salaried), _host.UserId, default)).Value!;
 
+        var early = await apps.CompleteDocumentsAsync(a.Id, _host.UserId, default);
+        Assert.Equal(ResultStatus.ValidationFailed, early.Status);   // nothing uploaded yet
+        Assert.Contains("Still to upload", early.Error);
+
         foreach (var slot in a.Slots.Where(s => !s.Optional))
         {
             var r = slot.DocumentKey == "salary_certificate"
@@ -99,6 +103,11 @@ public class ApplicationTests : IDisposable
         var filesBefore = Directory.GetFiles(Path.Combine(_host.Root, "documents")).Length;
         await apps.UploadAsync(a.Id, "photo", DocumentSide.Single, Png(), "new.png", "image/png", _host.UserId, default);
         Assert.Equal(filesBefore, Directory.GetFiles(Path.Combine(_host.Root, "documents")).Length);
+
+        // Step 1 is done only when the operator presses Complete (all uploaded).
+        Assert.False(done.DocumentsCompleted);
+        var completed = await apps.CompleteDocumentsAsync(a.Id, _host.UserId, default);
+        Assert.True(completed.Value!.DocumentsCompleted);
 
         var removed = await apps.RemoveAsync(a.Id, "photo", DocumentSide.Single, default);
         Assert.Equal(JobStatus.Draft, removed.Value!.Status);

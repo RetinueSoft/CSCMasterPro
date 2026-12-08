@@ -46,7 +46,8 @@ public class CanStepService(ApplicationService applications, PortalRobotService 
         var values = (await applications.ApplicantValuesAsync(applicationId, userId, ct)).Value ?? [];
         var selected = await robot.SelectCanAsync(Portal, index,
             values.GetValueOrDefault(CanonicalKeys.AadhaarNumber), values.GetValueOrDefault(CanonicalKeys.Dob), ct);
-        if (selected is { Status: ResultStatus.Success, Value.WaitingForOtp: false }) await applications.SaveCanAsync(applicationId, can, ct);
+        if (selected is { Status: ResultStatus.Success, Value.WaitingForOtp: false })
+            await applications.SaveCanAsync(applicationId, can, ct, selected.Value.AlreadyApplied);
         return selected;
     }
 
@@ -54,7 +55,7 @@ public class CanStepService(ApplicationService applications, PortalRobotService 
     {
         var confirmed = await robot.ConfirmSelectOtpAsync(Portal, otp, ct);
         if (confirmed is { Status: ResultStatus.Success, Value.WaitingForOtp: false })
-            await applications.SaveCanAsync(applicationId, robot.SelectedCan, ct);
+            await applications.SaveCanAsync(applicationId, robot.SelectedCan, ct, confirmed.Value.AlreadyApplied);
         return confirmed;
     }
 
@@ -94,6 +95,9 @@ public class CanStepService(ApplicationService applications, PortalRobotService 
     }
 
     public Task<OperationResult<PortalFormDto>> ConfirmOtpAsync(string otp, CancellationToken ct) => robot.ConfirmCanOtpAsync(otp, ct);
+
+    /// The operator pressed "Send OTP again" (wrong or expired OTP).
+    public Task<OperationResult<PortalFormDto>> ResendOtpAsync(CancellationToken ct) => robot.ResendCanOtpAsync(ct);
 
     /// The operator pressed "Register on e-Sevai": only then the robot presses Register.
     /// The new CAN is saved on the application.

@@ -12,6 +12,10 @@ import '../widgets/common.dart';
 import '../../foundation/open_pdf.dart';
 import '../widgets/image_viewer.dart';
 import '../widgets/photo_crop.dart';
+import '../widgets/scan_split_dialog.dart';
+import '../widgets/search_select.dart';
+import '../widgets/tamil_text_field.dart';
+import '../widgets/crop_dialog.dart';
 import 'can_registration_dialog.dart';
 
 /// One application: upload each needed document into its slot (grouped by whose
@@ -80,6 +84,53 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
       if (mounted) showMessage(context, '${slot.name}: $e', error: true);
     } finally {
       if (mounted) setState(() => _busy.remove(_slotId(slot)));
+    }
+  }
+
+  /// Step 1 done: the step folds and the e-Sevai login opens.
+  Future<void> _completeDocuments(Application a) async {
+    setState(() => _busy.add('complete'));
+    try {
+      final updated = await ref.read(applicationRepositoryProvider).completeDocuments(a.id);
+      if (mounted) setState(() => _app = updated);
+    } on ApiException catch (e) {
+      if (mounted) showMessage(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _busy.remove('complete'));
+    }
+  }
+
+  /// A scanned A4 page with several proofs: the app finds the cards, the operator checks the
+  /// boxes and says what each piece is, and each piece is saved in its document.
+  Future<void> _splitPage(Application a) async {
+    final picked = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'], withData: true);
+    final file = picked?.files.firstOrNull;
+    if (file?.bytes == null || !mounted) return;
+    final repo = ref.read(applicationRepositoryProvider);
+    try {
+      showMessage(context, 'Finding the cards on the page…');
+      final boxes = await repo.findScanPieces(a.id, file!.name, file.bytes!);
+      if (!mounted) return;
+      final pieces = await showDialog<List<ScanPiece>>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => ScanSplitDialog(
+          bytes: file.bytes!,
+          boxes: boxes,
+          // Pictures only (a PDF cannot be cut): the documents asked for at the start.
+          slots: a.slots.where((s) => s.stage == 'start').toList(),
+        ),
+      );
+      if (pieces == null || pieces.isEmpty || !mounted) return;
+      setState(() => _busy.add('split'));
+      final updated = await repo.splitScanPage(a.id, file.name, file.bytes!, [for (final p in pieces) p.toJson()]);
+      if (!mounted) return;
+      setState(() => _app = updated);
+      showMessage(context, '${pieces.length} piece(s) saved. Check each one with Check & correct.');
+    } on ApiException catch (e) {
+      if (mounted) showMessage(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _busy.remove('split'));
     }
   }
 
@@ -259,21 +310,53 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
       _Step(n, title, doneBefore && n < _sessionStep, body, doneBefore: doneBefore);
 
   List<_Step> _steps(Application a, bool ready, Map<String, String> labels, ThemeData theme) => [
-        _Step(1, 'Documents', ready, Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        _Step(1, 'Documents', ready && a.documentsCompleted, Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          // Several proofs scanned on one page: separate them into their documents.
+          Align(
+            alignment: Alignment.centerRight,
+            child: OutlinedButton.icon(
+              onPressed: _busy.contains('split') ? null : () => _splitPage(a),
+              icon: const Icon(Icons.crop_free),
+              label: Text(_busy.contains('split') ? 'Saving pieces…' : 'Split a scanned page'),
+            ),
+          ),
           // Only the documents needed now. "Before payment" ones (e.g. the signed self
           // declaration) are asked for at the payment step, not here.
           ..._byPerson(theme, a.slots.where((s) => s.stage == 'start').toList(), labels),
+          const SizedBox(height: 12),
+          // All uploaded: the operator checks them and presses Complete; then the e-Sevai login opens.
+          Row(children: [
+            Expanded(
+              child: Text(
+                !ready
+                    ? 'Upload every required document, then press Complete.'
+                    : a.documentsCompleted
+                        ? 'Documents completed.'
+                        : 'All documents are uploaded. Check them (Check & correct), then press Complete.',
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+            FilledButton.icon(
+              onPressed: !ready || a.documentsCompleted || _busy.contains('complete') ? null : () => _completeDocuments(a),
+              icon: Icon(a.documentsCompleted ? Icons.check_circle : Icons.task_alt),
+              label: Text(a.documentsCompleted ? 'Completed' : 'Complete'),
+            ),
+          ]),
         ])),
-        _Step(2, 'Log in to e-Sevai', _loggedIn,
+        // Done once logged in AND this service's page (the CAN step) is open on e-Sevai.
+        _Step(2, 'Log in to e-Sevai', _loggedIn && _serviceOpen,
             _EsevaiLoginCard(
-              documentsReady: ready,
+              documentsReady: ready && a.documentsCompleted,
               serviceKey: a.serviceKey,
               serviceCode: a.serviceCode,
               onServiceOpen: () => setState(() => _serviceOpen = true),
               onLoggedIn: (v) {
                 if (!mounted || v == _loggedIn) return;
                 setState(() {
-                  if (v) _sessionStep = 3;   // a new login: walk the e-Sevai steps again from the CAN
+                  if (v) {
+                    _sessionStep = 3;   // a new login: walk the e-Sevai steps again from the CAN
+                    _serviceOpen = false;   // until the service's page opens (told right after, if it is)
+                  }
                   _loggedIn = v;
                 });
               },
@@ -614,7 +697,7 @@ class _EsevaiLoginCardState extends ConsumerState<_EsevaiLoginCard> {
                 Text(state == 'NotStarted'
                     ? (widget.documentsReady
                         ? 'Logs in to e-Sevai in the background with the saved user ID and password. You only type the CAPTCHA, here.'
-                        : 'Upload the documents above first.')
+                        : 'Upload the documents and press Complete (step 1) first.')
                     : s!.message),
               ]),
             ),
@@ -800,12 +883,60 @@ class _CanCardState extends ConsumerState<_CanCard> {
     if (s.alreadyApplied) await _openSaved();
   }
 
+  /// e-Sevai's saved applications, like the CAN list: the operator picks the one to open.
+  Future<CanRow?> _pickSaved(PortalForm form) => showDialog<CanRow>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Saved applications on e-Sevai'),
+          content: SizedBox(
+            width: MediaQuery.of(c).size.width * 0.8,
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(form.message),
+              const SizedBox(height: 8),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: DataTable(
+                      columns: [
+                        for (final h in form.savedHeaders) DataColumn(label: Text(h)),
+                        const DataColumn(label: Text('')),
+                      ],
+                      rows: [
+                        for (final row in form.savedRows)
+                          DataRow(cells: [
+                            for (var i = 0; i < form.savedHeaders.length; i++) DataCell(Text(i < row.cells.length ? row.cells[i] : '')),
+                            DataCell(FilledButton.tonal(onPressed: () => Navigator.pop(c, row), child: const Text('Open this'))),
+                          ]),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ]),
+          ),
+          actions: [TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel'))],
+        ),
+      );
+
   /// e-Sevai refused a new application (already applied with this CAN): the robot opens the
   /// saved application (Saved Application > View) and shows its details here to check.
   Future<void> _openSaved() async {
     setState(() => _message = 'Already applied with this CAN. Opening the saved application on e-Sevai…');
-    final form = await ref.read(applicationRepositoryProvider).openSavedApplication(widget.application.id);
+    final repo = ref.read(applicationRepositoryProvider);
+    var form = await repo.openSavedApplication(widget.application.id);
     if (!mounted) return;
+    // Not one clear row on e-Sevai: the operator picks the saved application here.
+    if (form.stage == 'pick-saved') {
+      final row = await _pickSaved(form);
+      if (row == null || !mounted) {
+        if (mounted) setState(() => _message = 'No saved application picked. Use the CAN again to see the list.');
+        return;
+      }
+      setState(() => _message = 'Opening the saved application on e-Sevai…');
+      form = await repo.openSavedApplication(widget.application.id, row: row.index);
+      if (!mounted) return;
+    }
     setState(() => _message = null);
     final a = widget.application;
     final result = await showDialog<String?>(
@@ -970,23 +1101,38 @@ class _ServiceFormCardState extends ConsumerState<_ServiceFormCard> {
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            const Expanded(
-              child: Text("The robot reads the e-Sevai form (the applicant's details come from the CAN). "
-                  "You check it and give what is missing; e-Sevai's Submit only when you press it."),
-            ),
-            const SizedBox(width: 12),
-            TextButton(
-              onPressed: _working ? null : () => _open(saved: true),
-              child: const Text('Already applied: open saved application'),
-            ),
-            const SizedBox(width: 8),
-            FilledButton.icon(
-              onPressed: _working ? null : _open,
-              icon: const Icon(Icons.edit_document),
-              label: const Text('Fill application form'),
-            ),
-          ]),
+          // e-Sevai said "Service Already applied with same CAN Number": only the saved application.
+          if (widget.application.alreadyApplied)
+            Row(children: [
+              const Expanded(
+                child: Text('e-Sevai says this service was already applied for with this CAN. The robot opens the saved '
+                    "application for you to check; e-Sevai's Submit only when you press it."),
+              ),
+              const SizedBox(width: 12),
+              FilledButton.icon(
+                onPressed: _working ? null : () => _open(saved: true),
+                icon: const Icon(Icons.folder_open),
+                label: const Text('Already applied: open saved application'),
+              ),
+            ])
+          else
+            Row(children: [
+              const Expanded(
+                child: Text("The robot reads the e-Sevai form (the applicant's details come from the CAN). "
+                    "You check it and give what is missing; e-Sevai's Submit only when you press it."),
+              ),
+              const SizedBox(width: 12),
+              TextButton(
+                onPressed: _working ? null : () => _open(saved: true),
+                child: const Text('Already applied: open saved application'),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                onPressed: _working ? null : _open,
+                icon: const Icon(Icons.edit_document),
+                label: const Text('Fill application form'),
+              ),
+            ]),
           if (_working) const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator()),
           if (_message != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(_message!)),
         ]),
@@ -1443,8 +1589,8 @@ class _CheckDialogState extends ConsumerState<_CheckDialog> {
     setState(() => (_saving = true, _errors = {}));
     try {
       // A turn is kept with Save for every document (no reading: the details stay as typed).
-      if (_turns != 0 && widget.image != null) {
-        await ref.read(applicationRepositoryProvider).reread(widget.applicationId, widget.slot.upload!.id, _turns, turnOnly: true);
+      if (_turned && widget.image != null) {
+        await ref.read(applicationRepositoryProvider).reread(widget.applicationId, widget.slot.upload!.id, _turns, turnOnly: true, angle: _angle, crop: _crop);
       }
       final typed = _fullAadhaar.text.replaceAll(' ', '');
       final app = await ref.read(applicationRepositoryProvider).correctFields(
@@ -1458,7 +1604,36 @@ class _CheckDialogState extends ConsumerState<_CheckDialog> {
     }
   }
 
+  // A detail's box: Tamil details (name.ta, address.ta.*, ration members) are typed in English
+  // and picked in Tamil (TamilTextField).
+  static Widget _plainBox(TextEditingController c, ValueChanged<String> onChanged, InputDecoration d) =>
+      TextField(controller: c, onChanged: onChanged, decoration: d);
+  static Widget _tamilBox(TextEditingController c, ValueChanged<String> onChanged, InputDecoration d) =>
+      TamilTextField(controller: c, onChanged: onChanged, decoration: d);
+
   int _turns = 0;
+  double _angle = 0; // degrees more, to straighten
+  Rect? _crop; // the part to keep (fractions), null = the whole picture
+  bool get _turned => _turns != 0 || _angle != 0 || _crop != null;
+  String get _turnText => [
+        if (_crop != null) 'Cropped',
+        if (_turns != 0 || _angle != 0) 'turned ${_angle == 0 ? '${_turns * 90}' : (_turns * 90 + _angle).toStringAsFixed(1)}°',
+      ].join(', ');
+
+  /// Crop and turn: the box starts where the card was found on the picture; the operator turns or
+  /// straightens the picture and adjusts the box.
+  Future<void> _pickCrop() async {
+    final bytes = widget.image!;
+    List<Rect>? found;
+    try {
+      found = await ref.read(applicationRepositoryProvider).findScanPieces(widget.applicationId, widget.slot.upload!.fileName, bytes);
+    } catch (_) {/* no box found: the whole picture */}
+    if (!mounted) return;
+    final r = await showDialog<CropResult>(
+        context: context, builder: (_) => CropDialog(bytes: bytes, initial: _crop, found: found, turns: _turns, angle: _angle));
+    if (r == null || !mounted) return;
+    setState(() => (_crop = r.crop, _turns = r.turns, _angle = r.angle));
+  }
 
   /// The image is on the shop PC: open it in the agent's window (turn, zoom, Read again),
   /// then load the new details here.
@@ -1517,7 +1692,7 @@ class _CheckDialogState extends ConsumerState<_CheckDialog> {
   Future<void> _readAgain() async {
     setState(() => _saving = true);
     try {
-      final app = await ref.read(applicationRepositoryProvider).reread(widget.applicationId, widget.slot.upload!.id, _turns);
+      final app = await ref.read(applicationRepositoryProvider).reread(widget.applicationId, widget.slot.upload!.id, _turns, angle: _angle, crop: _crop);
       if (mounted) Navigator.pop(context, _CheckResult(app, readAgain: true));
     } catch (e) {
       if (mounted) setState(() => (_errors = {'_': '$e'}, _saving = false));
@@ -1554,8 +1729,10 @@ class _CheckDialogState extends ConsumerState<_CheckDialog> {
         TextField(
           controller: _fullAadhaar,
           keyboardType: TextInputType.number,
-          obscureText: true,
+          // Shown as typed (plain text), so the operator can check it against the card.
+          maxLength: 14,
           decoration: InputDecoration(
+            counterText: '',
             labelText: up.fullAadhaarKnown ? 'Correct the full number (optional)' : 'Type the full 12-digit number',
             errorText: _errors['aadhaarNumber'],
             helperText: 'Checked with the Aadhaar check digit; saved encrypted.',
@@ -1577,10 +1754,10 @@ class _CheckDialogState extends ConsumerState<_CheckDialog> {
           ),
         Padding(
           padding: const EdgeInsets.only(bottom: 8),
-          child: TextField(
-            controller: e.value,
-            onChanged: (_) => setState(() {}),
-            decoration: InputDecoration(
+          child: (isTamilField(e.key) ? _tamilBox : _plainBox)(
+            e.value,
+            (_) => setState(() {}),
+            InputDecoration(
               labelText: labels[e.key] ?? e.key,
               errorText: _errors[e.key],
               suffixIcon: Padding(
@@ -1594,11 +1771,13 @@ class _CheckDialogState extends ConsumerState<_CheckDialog> {
         ),
       ],
       if (addable.isNotEmpty)
-        DropdownButton<String>(
-          hint: const Text('+ Add a detail'),
+        SearchSelect<String>(
+          label: '+ Add a detail',
           value: null,
-          items: [for (final f in addable) DropdownMenuItem(value: f.key, child: Text(f.label))],
-          onChanged: (k) => setState(() => _values[k!] = TextEditingController()),
+          items: [for (final f in addable) SelectItem(f.key, f.label)],
+          onChanged: (k) {
+            if (k != null) setState(() => _values[k] = TextEditingController());
+          },
         ),
       const Divider(height: 24),
       Text('Text read from the image', style: Theme.of(context).textTheme.titleSmall),
@@ -1634,7 +1813,19 @@ class _CheckDialogState extends ConsumerState<_CheckDialog> {
               if (widget.image != null)
                 Expanded(
                   flex: 3,
-                  child: DocumentImageViewer(bytes: widget.image!, onTurned: (t) => setState(() => _turns = t)),
+                  child: DocumentImageViewer(
+                    bytes: widget.image!,
+                    crop: _crop,
+                    turns: _turns,
+                    angle: _angle,
+                    onCrop: _saving ? null : _pickCrop,
+                    // Turned again here: a crop was of the picture as turned before, so it goes.
+                    onRotated: (t, a) => setState(() {
+                      if (t != _turns || a != _angle) _crop = null;
+                      _turns = t;
+                      _angle = a;
+                    }),
+                  ),
                 ),
               if (widget.image == null && up.onShopPc) Expanded(flex: 2, child: _shopPcPanel()),
               if (widget.image != null || up.onShopPc) const VerticalDivider(width: 1),
@@ -1649,12 +1840,12 @@ class _CheckDialogState extends ConsumerState<_CheckDialog> {
                 Expanded(
                   child: Text(
                     _pictureOnly
-                        ? (_turns == 0
-                            ? 'Picture sideways? Turn it upright with ↺ ↻, then Save corrections.'
-                            : 'Turned ${_turns * 90}°. Save corrections keeps the picture turned.')
-                        : (_turns == 0
-                            ? 'Picture sideways? Turn it upright with ↺ ↻, then Read again.'
-                            : 'Turned ${_turns * 90}°. Read again to read it this way (typed details are kept).'),
+                        ? (!_turned
+                            ? 'Picture sideways, tilted or with extra around it? Turn, straighten or Crop it, then Save corrections.'
+                            : '$_turnText. Save corrections keeps the picture this way.')
+                        : (!_turned
+                            ? 'Picture sideways, tilted or with extra around it? Turn, straighten or Crop it, then Save corrections or Read again.'
+                            : '$_turnText. Save corrections keeps it this way; Read again reads it this way (typed details are kept).'),
                     style: const TextStyle(fontSize: 12),
                   ),
                 ),

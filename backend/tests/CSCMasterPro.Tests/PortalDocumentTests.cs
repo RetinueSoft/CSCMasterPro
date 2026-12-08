@@ -43,6 +43,14 @@ public class PortalDocumentTests
     {
         Assert.Equal(1, PortalDocumentService.ParseCrop("0.1,0.1,0.5,0.5,1")!.Turns);
         Assert.Equal(0, PortalDocumentService.ParseCrop("0.1,0.1,0.5,0.5")!.Turns);
+        Assert.Equal((1, -7.5), (PortalDocumentService.ParseCrop("0.1,0.1,0.5,0.5,1,-7.5")!.Turns, PortalDocumentService.ParseCrop("0.1,0.1,0.5,0.5,1,-7.5")!.Angle));
+        var slanted = PortalDocumentService.ParseCrop("0.2,0.1,0.4,0.6,0,12");
+        var (straightened, _) = PortalDocumentService.Prepare([(Picture(1200, 1600, noisy: true), "p.png")], PortalDocumentService.PhotoMaxBytes, true, slanted);
+        using (var photo = SkiaSharp.SKBitmap.Decode(straightened))
+        {
+            Assert.Equal(7.0 / 9, (double)photo.Width / photo.Height, 1);
+            Assert.True(photo.Width < 250 && photo.Height < 250);
+        }
         var sideways = Picture(1800, 1200, noisy: true);
         var crop = PortalDocumentService.ParseCrop("0.2,0,0.4,0.9,1");
         var (content, ext) = PortalDocumentService.Prepare([(sideways, "p.png")], PortalDocumentService.PhotoMaxBytes, true, crop);

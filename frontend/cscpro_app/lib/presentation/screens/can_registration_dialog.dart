@@ -5,6 +5,8 @@ import '../../application/providers.dart';
 import '../../core_engine/models.dart';
 import '../../foundation/api_client.dart';
 import '../../infrastructure/repositories.dart';
+import '../widgets/search_select.dart';
+import '../widgets/tamil_text_field.dart';
 
 /// e-Sevai's CAN registration form, checked in the app first. The values come from the
 /// application (uploads and Check & correct), the lists are e-Sevai's own choices. Then:
@@ -83,7 +85,9 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
 
   Widget _memberCard(int n, double width) {
     final fields = _fields.where((f) => _memberOf(f) == n).toList();
-    final editable = _stage == 'edit' && !_busy;
+    // Usable while the robot only picks a list on e-Sevai (so the cursor stays in the box just
+    // picked and Tab goes on); not while the whole form is being filled.
+    final editable = _stage == 'edit' && (!_busy || _busyField != null);
     return Card(
       margin: const EdgeInsets.only(top: 12),
       child: Padding(
@@ -188,9 +192,22 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
         final r = await _repo.confirmCanOtp(widget.applicationId, _otp.text.trim());
         if (!mounted) return;
         setState(() => (_stage = r.stage, _message = r.message));
-        if (r.stage != 'register') return;   // wrong OTP: stay on the OTP step
+        if (r.stage != 'register') {
+          _otp.clear();   // wrong OTP: stay on the OTP step, for the right one
+          return;
+        }
         setState(() => _message = 'OTP confirmed. Registering the CAN on e-Sevai…');
-        await _afterRegister(await _repo.submitCanRegistration(widget.applicationId));
+        final reg = await _repo.submitCanRegistration(widget.applicationId);
+        if (reg.stage == 'otp') _otp.clear();   // e-Sevai did not take the OTP after all
+        await _afterRegister(reg);
+      });
+
+  /// Wrong or expired OTP: a new one from e-Sevai (the operator pressed Send OTP again).
+  Future<void> _resendOtp() => _run(() async {
+        final r = await _repo.resendCanOtp(widget.applicationId);
+        if (!mounted) return;
+        _otp.clear();
+        setState(() => (_stage = r.stage, _message = r.message));
       });
 
   Future<void> _register() => _run(() async => widget.serviceForm
@@ -256,7 +273,9 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
         decoration: InputDecoration(labelText: f.label, isDense: true, helperText: _stage == 'review' ? null : 'From the CAN on e-Sevai'),
       );
     }
-    final editable = _stage == 'edit' && !_busy;
+    // Usable while the robot only picks a list on e-Sevai (so the cursor stays in the box just
+    // picked and Tab goes on); not while the whole form is being filled.
+    final editable = _stage == 'edit' && (!_busy || _busyField != null);
     final empty = f.required && (_collect()[f.name] ?? '').isEmpty;
     final decoration = InputDecoration(
       labelText: f.required ? '${f.label} *' : f.label,
@@ -267,16 +286,16 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
       case 'select':
         final options = _options[f.name] ?? [];
         final value = options.any((o) => o.value == _values[f.name]) ? _values[f.name] : null;
-        return DropdownButtonFormField<String>(
-          key: ValueKey('${f.name}-${options.length}-$value'),
-          initialValue: value,
-          isExpanded: true,
-          decoration: decoration.copyWith(
-            helperText: options.isEmpty ? 'No choices from e-Sevai yet (pick the list above first)' : null,
-            suffixIcon: _busyField == f.name ? const Padding(padding: EdgeInsets.all(12), child: SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))) : null,
-          ),
-          items: [for (final o in options) DropdownMenuItem(value: o.value, child: Text(o.text, overflow: TextOverflow.ellipsis))],
-          onChanged: editable ? (v) => v == null ? null : _choose(f, v) : null,
+        return SearchSelect<String>(
+          items: [for (final o in options) SelectItem(o.value, o.text)],
+          value: value,
+          label: f.required ? '${f.label} *' : f.label,
+          errorText: empty ? 'Needed' : null,
+          helperText: options.isEmpty ? 'No choices from e-Sevai yet (pick the list above first)' : null,
+          suffix: _busyField == f.name
+              ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+              : null,
+          onChanged: editable && options.isNotEmpty ? (v) => v == null ? null : _choose(f, v) : null,
         );
       case 'radio':
         final options = _options[f.name] ?? [];
@@ -308,6 +327,15 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
           onChanged: editable ? (v) => setState(() => _values[f.name] = v == true ? 'true' : 'false') : null,
         );
       default:
+        // Tamil boxes (nameTa, streetTa, m2_nameTa ...): typed in English, picked in Tamil.
+        if (f.kind == 'text' && isTamilField(f.name)) {
+          return TamilTextField(
+            controller: _text[f.name]!,
+            enabled: editable,
+            decoration: decoration,
+            onChanged: (_) => setState(() {}),
+          );
+        }
         return TextField(
           controller: _text[f.name],
           enabled: editable,
@@ -376,7 +404,7 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
                       style: TextStyle(
                           color: _stage == 'done'
                               ? Colors.green.shade800
-                              : _stage == 'exists' || _stage == 'register'
+                              : _stage == 'exists' || _stage == 'register' || _message.contains('did not accept')
                                   ? theme.colorScheme.error
                                   : theme.colorScheme.onSurface)),
                 ),
@@ -404,6 +432,12 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
                   ),
                   const SizedBox(width: 12),
                   TextButton(onPressed: _busy ? null : () => setState(() => _stage = 'edit'), child: const Text('Change details')),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: _busy ? null : _resendOtp,
+                    icon: const Icon(Icons.sms_outlined, size: 18),
+                    label: const Text('Send OTP again'),
+                  ),
                   const SizedBox(width: 8),
                   FilledButton(
                     onPressed: _busy || _otp.text.trim().isEmpty ? null : _confirmOtp,

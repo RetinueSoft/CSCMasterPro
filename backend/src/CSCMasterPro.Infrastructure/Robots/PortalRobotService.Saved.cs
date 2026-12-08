@@ -20,9 +20,11 @@ public sealed partial class PortalRobotService
         return text.Contains(phrase, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// Opens the saved application of this service and applicant, and reads its form.
+    /// Opens the saved application of this service and applicant, and reads its form. When it is
+    /// not one clear row (one row of this service with the applicant's name), the rows come back
+    /// (stage "pick-saved") for the operator to pick in the app; pick: the row picked there.
     public async Task<OperationResult<PortalFormDto>> OpenSavedApplicationAsync(
-        PortalFormMap map, string serviceCode, string? applicantName, CancellationToken ct)
+        PortalFormMap map, string serviceCode, string? applicantName, CancellationToken ct, int? pick = null)
     {
         await _gate.WaitAsync(ct);
         try
@@ -37,16 +39,45 @@ public sealed partial class PortalRobotService
             await menu.ClickAsync();
             await SettleAsync(page);
 
-            // The application of this service for this applicant (latest first on the page).
-            var rows = page.Locator("tr").Filter(new() { Has = page.Locator("input[type=radio]") }).Filter(new() { HasText = serviceCode });
-            try { await rows.First.WaitForAsync(new() { State = WaitForSelectorState.Visible, Timeout = 10000 }); }
-            catch (TimeoutException) { return OperationResult<PortalFormDto>.Invalid($"e-Sevai has no saved {serviceCode} application."); }
-            var byName = string.IsNullOrWhiteSpace(applicantName) ? rows : rows.Filter(new() { HasText = applicantName });
-            var pick = await byName.CountAsync() > 0 ? byName : rows;
-            if (pick == rows && await rows.CountAsync() > 1)
-                return OperationResult<PortalFormDto>.Invalid($"e-Sevai has several saved {serviceCode} applications and none with the name {applicantName}: pick yours in the e-Sevai window, press View, then Fill application form here.");
-            var rowText = Regex.Replace(await pick.First.InnerTextAsync(), @"\s+", " ").Trim();
-            await pick.First.Locator("input[type=radio]").First.ClickAsync();
+            // Every saved application (a row with a choice button), with its cells.
+            var all = page.Locator("tr").Filter(new() { Has = page.Locator("input[type=radio]") });
+            try { await all.First.WaitForAsync(new() { State = WaitForSelectorState.Visible, Timeout = 10000 }); }
+            catch (TimeoutException) { return OperationResult<PortalFormDto>.Invalid("e-Sevai shows no saved applications."); }
+            var cells = await all.EvaluateAllAsync<string[][]>(
+                @"rows => rows.map(r => [...r.querySelectorAll('td')].map(td => (td.innerText || '').replace(/\s+/g, ' ').trim()))");
+            var headers = await all.First.EvaluateAsync<string[]>(
+                @"r => { const t = r.closest('table'); return t ? [...t.querySelectorAll('th')].map(th => (th.innerText || '').replace(/\s+/g, ' ').trim()) : []; }");
+
+            int index;
+            if (pick is { } picked)
+            {
+                if (picked < 0 || picked >= cells.Length)
+                    return OperationResult<PortalFormDto>.Invalid("That saved application is no longer in e-Sevai's list. Open the list again.");
+                index = picked;
+            }
+            else
+            {
+                bool Has(int i, string text) => string.Join(" ", cells[i]).Contains(text, StringComparison.OrdinalIgnoreCase);
+                var ofService = Enumerable.Range(0, cells.Length).Where(i => Has(i, serviceCode)).ToList();
+                var named = string.IsNullOrWhiteSpace(applicantName) ? [] : ofService.Where(i => Has(i, applicantName.Trim())).ToList();
+                if (named.Count == 1) index = named[0];
+                else
+                {
+                    // Not one clear row: the operator picks in the app (this service's rows, or every row).
+                    var shown = named.Count > 1 ? named : ofService.Count > 0 ? ofService : [.. Enumerable.Range(0, cells.Length)];
+                    var why = named.Count > 1 ? $"e-Sevai has {named.Count} saved {serviceCode} applications for {applicantName}"
+                        : ofService.Count > 0 ? $"e-Sevai has {ofService.Count} saved {serviceCode} application(s), none with the name {applicantName}"
+                        : $"e-Sevai has no saved application marked {serviceCode}";
+                    var columns = headers.Length > 0 ? headers : [.. Enumerable.Range(1, cells.Max(c => c.Length)).Select(n => $"Column {n}")];
+                    return OperationResult<PortalFormDto>.Success(new PortalFormDto([], "pick-saved",
+                        $"{why}. Pick the one to open.", null, columns,
+                        [.. shown.Select(i => new SavedRowDto(i, cells[i]))]));
+                }
+            }
+
+            var row = all.Nth(index);
+            var rowText = string.Join(" ", cells[index].Where(c => c.Length > 0));
+            await row.Locator("input[type=radio]").First.ClickAsync();
             await SettleAsync(page);
 
             // View appears after the row is selected (it may be a link, button or input): wait for it.
@@ -84,10 +115,12 @@ public sealed partial class PortalRobotService
                 {
                     FormFieldKind.Radio => await CheckedRadioText(form, f.Selector),
                     FormFieldKind.Check => await form.Locator(f.Selector).First.IsCheckedAsync() ? "Yes" : "No",
-                    FormFieldKind.Date => await ShownValueAsync(form, $"[id='{f.Selector}InputDate']"),
+                    // RichFaces dates have an ...InputDate box; others (GWT) the id itself.
+                    FormFieldKind.Date => await ShownValueAsync(form, $"[id='{f.Selector}InputDate'], [id='{f.Selector}']"),
                     _ => await ShownValueAsync(form, f.Selector),
                 };
-                if (f.Kind != FormFieldKind.Radio && shown is null && !await form.Locator(f.Selector).First.IsVisibleAsync()) continue;
+                var box = f.Kind == FormFieldKind.Date ? $"[id='{f.Selector}InputDate'], [id='{f.Selector}']" : f.Selector;
+                if (f.Kind != FormFieldKind.Radio && shown is null && !await form.Locator(box).First.IsVisibleAsync()) continue;
                 fields.Add(new(f.Name, f.Label, "text", shown, null, false, true));
             }
             return OperationResult<PortalFormDto>.Success(new PortalFormDto(fields, "review",

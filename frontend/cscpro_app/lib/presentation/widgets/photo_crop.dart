@@ -3,9 +3,12 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import 'straighten.dart';
+
 /// Places e-Sevai's photo frame (35 x 45 mm, shape 7 : 9) on a photo. Drag the frame to move it,
-/// the slider makes it bigger or smaller; the turn buttons rotate the picture. Pops
-/// "x,y,width,height,turns": fractions of the picture as turned, and quarter turns clockwise.
+/// the slider makes it bigger or smaller; the turn buttons and the straighten slider rotate the
+/// picture. Pops "x,y,width,height,turns,angle": fractions of the picture as turned (corners
+/// white), quarter turns clockwise and the degrees more to straighten it.
 class PhotoCropDialog extends StatefulWidget {
   const PhotoCropDialog({super.key, required this.bytes, this.initial});
   final Uint8List bytes;
@@ -22,11 +25,13 @@ class _PhotoCropDialogState extends State<PhotoCropDialog> {
   double _w = 1;   // frame width, fraction of the picture's width
   double _cx = .5, _cy = .5;   // frame centre, fractions
   int _turns = 0;   // quarter turns clockwise
+  double _angle = 0;   // degrees more, to straighten
 
-  bool get _odd => _turns.isOdd;
+  double get _degrees => _turns * 90 + _angle;
   // The picture as turned.
-  double get _iw => _image == null ? 1 : (_odd ? _image!.height : _image!.width).toDouble();
-  double get _ih => _image == null ? 1 : (_odd ? _image!.width : _image!.height).toDouble();
+  Size get _turned => _image == null ? const Size(1, 1) : rotatedSize(_image!.width.toDouble(), _image!.height.toDouble(), _degrees);
+  double get _iw => _turned.width;
+  double get _ih => _turned.height;
 
   @override
   void initState() {
@@ -36,7 +41,8 @@ class _PhotoCropDialogState extends State<PhotoCropDialog> {
       setState(() {
         _image = img;
         final parts = widget.initial?.split(',').map(double.tryParse).toList();
-        if (parts != null && parts.length == 5 && parts[4] != null) _turns = ((parts[4]! % 4) + 4).toInt() % 4;
+        if (parts != null && parts.length >= 5 && parts[4] != null) _turns = ((parts[4]! % 4) + 4).toInt() % 4;
+        if (parts != null && parts.length == 6 && parts[5] != null) _angle = parts[5]!.clamp(-45.0, 45.0);
         if (parts != null && parts.length >= 4 && parts.take(4).every((p) => p != null)) {
           _w = parts[2]!.clamp(.05, _maxW);
           _cx = parts[0]! + parts[2]! / 2;
@@ -54,10 +60,18 @@ class _PhotoCropDialogState extends State<PhotoCropDialog> {
   double get _maxW => _image == null ? 1 : (_ih * 7 / (9 * _iw)).clamp(.05, 1.0);
   double get _h => _image == null ? 1 : _w * _iw * 9 / (7 * _ih);
 
-  /// Turn the picture a quarter and put the frame at its first place again.
-  void _turn(int by) => setState(() {
-        _turns = (_turns + by + 4) % 4;
-        _resetFrame();
+  /// Turned or straightened: a quarter turn puts the frame at its first place again; straightening
+  /// keeps it where it is (inside the picture).
+  void _rotate(int turns, double angle) => setState(() {
+        final quarter = turns != _turns || (turns == 0 && angle == 0);
+        _turns = turns;
+        _angle = angle;
+        if (quarter) {
+          _resetFrame();
+        } else {
+          _w = _w.clamp(.05, _maxW);
+          _keepInside();
+        }
       });
 
   void _resetFrame() {
@@ -106,7 +120,7 @@ class _PhotoCropDialogState extends State<PhotoCropDialog> {
                           width: dw,
                           height: dh,
                           child: Stack(children: [
-                            Positioned.fill(child: RotatedBox(quarterTurns: _turns, child: Image.memory(widget.bytes, fit: BoxFit.fill))),
+                            Positioned.fill(child: RotatedPicture(image: img, degrees: _degrees)),
                             Positioned.fill(child: CustomPaint(painter: _FramePainter(Rect.fromCenter(
                                 center: Offset(_cx * dw, _cy * dh), width: _w * dw, height: _h * dh)))),
                           ]),
@@ -119,15 +133,7 @@ class _PhotoCropDialogState extends State<PhotoCropDialog> {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16),
               child: Row(children: [
-                IconButton(tooltip: 'Turn left', onPressed: () => _turn(-1), icon: const Icon(Icons.rotate_left)),
-                IconButton(tooltip: 'Turn right', onPressed: () => _turn(1), icon: const Icon(Icons.rotate_right)),
-                TextButton(
-                  onPressed: () => setState(() {
-                    _turns = 0;
-                    _resetFrame();
-                  }),
-                  child: const Text('Original'),
-                ),
+                StraightenBar(turns: _turns, angle: _angle, onChanged: _rotate, dense: true),
                 const SizedBox(width: 8),
                 const Text('Frame size'),
                 Expanded(
@@ -151,7 +157,7 @@ class _PhotoCropDialogState extends State<PhotoCropDialog> {
               FilledButton(
                 onPressed: img == null
                     ? null
-                    : () => Navigator.pop(context, '${_cx - _w / 2},${_cy - _h / 2},$_w,$_h,$_turns'),
+                    : () => Navigator.pop(context, '${_cx - _w / 2},${_cy - _h / 2},$_w,$_h,$_turns,$_angle'),
                 child: const Text('Use this frame'),
               ),
             ]),

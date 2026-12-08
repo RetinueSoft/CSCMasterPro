@@ -254,16 +254,23 @@ public sealed partial class PortalRobotService
             if (!await button.IsVisibleAsync()) return OperationResult<RobotStatus>.Conflict("The Register Can button is not on the page.");
             _canSearchWindow = page;
             _registerWindow = null;
-            try
+            // It may open in a new window (like the service did) or in this one: go on as soon as
+            // either shows, not after a fixed wait for a window that may never come.
+            var popupTask = page.WaitForPopupAsync(new() { Timeout = 15000 });
+            await button.ClickAsync();
+            var formHere = page.Locator(CanForm[0].Selector).First.WaitForAsync(new() { State = WaitForSelectorState.Visible, Timeout = 15000 });
+            _ = popupTask.ContinueWith(t => t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            _ = formHere.ContinueWith(t => t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+            await Task.WhenAny(popupTask, formHere);
+            if (popupTask.IsCompletedSuccessfully)
             {
-                // It may open in a new window like the service did.
-                var popup = await page.RunAndWaitForPopupAsync(() => button.ClickAsync(), new() { Timeout = 4000 });
+                var popup = popupTask.Result;
                 await SettleAsync(popup);
                 Page = popup;
                 _registerWindow = popup;
                 HookDialogs(popup);
             }
-            catch (TimeoutException) { await SettleAsync(page); }
+            else await SettleAsync(page);
             _canResult = null;
             return OperationResult<RobotStatus>.Success(Set(portalKey, RobotState.LoggedIn,
                 "The CAN registration form is open.", _status.OpenServiceCode));
