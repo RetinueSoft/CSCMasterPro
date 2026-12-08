@@ -17,8 +17,10 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 # only a courtesy for its font lookups. No OCR language files and no browser are installed:
 # on a server the Shop Agent reads the ID images on the shop PC, and the e-Sevai robot
 # (Playwright + Edge) is not available here yet (docs/deploy-vps.md, "What does not run on the server").
+# libgssapi-krb5-2: the PostgreSQL driver (Npgsql) looks for it at start-up and prints
+# "Cannot load library libgssapi_krb5.so.2" without it (harmless, but noisy).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libfontconfig1 \
+    && apt-get install -y --no-install-recommends libfontconfig1 libgssapi-krb5-2 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /app/publish .

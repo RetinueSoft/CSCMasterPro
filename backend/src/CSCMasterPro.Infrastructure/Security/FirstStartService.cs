@@ -52,4 +52,20 @@ public class FirstStartService(CscDbContext db, ServiceContentService content)
         await db.SaveChangesAsync(ct);
         return OperationResult<UserDto>.Success(new UserDto(user.Id, user.Name, user.Phone, user.Role));
     }
+
+    /// A forgotten or mistyped password, set again from the server's console (set-password):
+    /// only someone with access to the server can run it. Audited.
+    public async Task<OperationResult<UserDto>> SetPasswordAsync(string phone, string password, CancellationToken ct)
+    {
+        phone = phone.Trim();
+        if (string.IsNullOrWhiteSpace(password) || password.Length < MinPasswordLength)
+            return OperationResult<UserDto>.Invalid(new Dictionary<string, string> { ["password"] = $"Use at least {MinPasswordLength} characters." });
+        var user = await db.Users.FirstOrDefaultAsync(u => u.Phone == phone, ct);
+        if (user is null) return OperationResult<UserDto>.NotFound($"No login with the phone number {phone}.");
+        user.PasswordHash = PasswordHasher.Hash(password);
+        user.IsActive = true;
+        db.Audit(user.Id, "user.password_set_on_server", note: $"login {phone}");
+        await db.SaveChangesAsync(ct);
+        return OperationResult<UserDto>.Success(new UserDto(user.Id, user.Name, user.Phone, user.Role));
+    }
 }
