@@ -17,10 +17,10 @@ Three containers, started together by `docker-compose.yml`:
 | --- | --- | --- | --- |
 | `cscmasterpro-postgres` | PostgreSQL 16, database **CSCMasterPro** | 5437 | - |
 | `cscmasterpro-api` | the .NET 10 API (runs the migrations and seeding at start) | 18188 | `https://<server>:8188` |
-| `cscmasterpro-ui` | the Flutter web app, served by nginx | 18088 | `https://<server>:8088` |
+| `cscmasterpro-ui` | the Flutter web app, served by nginx | 18088 | `https://csc.retinuesoft.com`, `https://<server>:8088` |
 
 The UI's nginx forwards `/api/` and `/hubs/` (the Shop Agent's SignalR WebSocket) to the API, so the
-browser **and the Shop Agent** only need `https://<server>:8088`. The web app is built with
+browser **and the Shop Agent** only need `https://csc.retinuesoft.com` (or `https://<server>:8088`). The web app is built with
 `--dart-define=API_URL=origin`: it calls the API on the address it was opened from.
 
 On each shop PC: a browser for the web app, and the **Shop Agent** tray program, which connects out to
@@ -34,7 +34,6 @@ the server and keeps the ID images on the PC (`docs/shop-agent.md`).
 | `.env.example` | the settings, copied to `/root/common/env/cscmasterpro.env` by `update.sh` |
 | `deploy/update.sh` | install/update on the server (`/root/cscmasterpro/update.sh`) |
 | `.github/workflows/docker-image.yml` | builds and pushes both images on every push to `release` |
-| `deploy/vpssetup/` | the changes for the VpsSetup repository (apps.conf line, Caddy site file, ports) |
 | `deploy/publish-agent.ps1` | builds the Shop Agent zip for shop PCs |
 | `deploy/export-services.ps1` | writes this PC's service setup to `dist/service-setup.json` for the server |
 
@@ -66,9 +65,10 @@ step 4 below with `export-services` / `import-services`.
 
 ### 1. VpsSetup (once, in that repository)
 
-Make the three changes in `deploy/vpssetup/README.md` in **RetinueSoft/VpsSetup** (a line in
-`apps.conf`, `caddy/sites/cscmasterpro.caddy`, `PORTS.md`), merge to its `release`, and open ports
-**8088 and 8188** (TCP) in the VPS provider's firewall.
+CSCMasterPro is registered in **RetinueSoft/VpsSetup**: its line in `apps.conf`, the Caddy site
+`caddy/sites/cscmasterpro.caddy` (csc.retinuesoft.com, ports 8088/8188) and `PORTS.md`. The Caddy file
+lives only there; change it there (a `feature/...` branch + pull request). Once: a DNS A record
+`csc.retinuesoft.com` -> the server IP, and ports **8088 and 8188** (TCP) open in the VPS provider's firewall.
 
 ### 2. The images
 
@@ -129,7 +129,7 @@ whenever the setup on the shop PC changes, or edit it directly on the server's C
 
 ### 5. First login
 
-Open `https://<server-ip>:8088`, log in as `9943135008`, then on the **Config** page:
+Open `https://csc.retinuesoft.com` (or `https://<server-ip>:8088`), log in as `9943135008`, then on the **Config** page:
 
 - **Portal logins**: the e-Sevai / portal logins and passwords (stored encrypted, never shown again).
 - **Payment accounts**: bank details (stored encrypted, write-only).
@@ -148,7 +148,7 @@ This gives `dist\CSCMasterPro.Agent-<version>.zip`: a self-contained folder (no 
 rights) with `CSCMasterPro.Agent.exe` and the English + Tamil OCR files. On each shop PC:
 
 1. Unzip to e.g. `C:\CSCMasterPro.Agent` and start `CSCMasterPro.Agent.exe`.
-2. First start asks for: **server address** `https://<server-ip>:8088`, the **agent key** from
+2. First start asks for: **server address** `https://csc.retinuesoft.com`, the **agent key** from
    Config > Storage, and the **images folder** on that PC (e.g. `D:\CSC-Images`).
 3. Put a shortcut to the exe in the Startup folder (`Win+R`, `shell:startup`).
 4. In the web app, Config > Storage shows **Shop Agent connected - PC name**.
@@ -220,7 +220,7 @@ table).
 | `JWT_EXPIRY_MINUTES` | no | how long a login lasts (default `720`, one working day) |
 | `SEED_ADMIN_PHONE` | no | phone of the first admin (default `9943135008`) |
 | `STORAGE_RETENTION_DAYS` | no | days an application's files are kept after it is finished (default `90`) |
-| `UI_HOST_PORT` / `API_HOST_PORT` / `POSTGRES_HOST_PORT` | no | ports on 127.0.0.1 (18088 / 18188 / 5437); keep equal to the Caddy site file |
+| `UI_HOST_PORT` / `API_HOST_PORT` / `POSTGRES_HOST_PORT` | no | ports on 127.0.0.1 (18088 / 18188 / 5437); keep equal to VpsSetup's `caddy/sites/cscmasterpro.caddy` |
 | `POSTGRES_MEM_LIMIT` / `API_MEM_LIMIT` / `UI_MEM_LIMIT` | no | safety-net RAM limits (512m / 1g / 64m) |
 | `POSTGRES_SHARED_BUFFERS` / `API_GC_CONSERVE_MEMORY` | no | memory tuning (128MB / 5), as in IDManageraNew |
 | `TZ` | no | time zone of the API (default `Asia/Kolkata`) |

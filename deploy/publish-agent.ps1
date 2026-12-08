@@ -5,7 +5,7 @@
 #   powershell -ExecutionPolicy Bypass -File deploy\publish-agent.ps1
 #
 # The zip holds no server address, key or data: each PC is paired once on first start
-# (server address https://<server-ip>:8088 + an agent key from Config > Storage).
+# (server address https://csc.retinuesoft.com + an agent key from Config > Storage).
 param(
     [string]$Output = (Join-Path $PSScriptRoot "..\dist")
 )
