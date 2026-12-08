@@ -39,5 +39,5 @@ Server address: `http://localhost:5080`.
 
 `deploy/publish-agent.ps1` builds `dist/CSCMasterPro.Agent-<version>.zip`: a self-contained folder
 with `CSCMasterPro.Agent.exe` and `tessdata`. Unzip it on the PC, pair it with the server address
-(`https://<server-ip>:8088` on the VPS) and add a shortcut to the Windows Startup folder. No admin
+(`https://csc.retinuesoft.com` on the VPS) and add a shortcut to the Windows Startup folder. No admin
 rights, IIS or .NET install are needed. Steps: `docs/deploy-vps.md`, "Shop Agent on each shop PC".

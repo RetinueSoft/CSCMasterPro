@@ -1,7 +1,7 @@
 # CSCMasterPro on the server: PostgreSQL 16 + the API + the web UI (nginx, which also forwards /api/ and
 # the Shop Agent's /hubs/ to the API). See docs/deploy-vps.md.
-# Public access: the server's common Caddy (VpsSetup caddy/sites/cscmasterpro.caddy, a copy is in
-# deploy/vpssetup/) serves https://<ip>:8088 (UI) and :8188 (API) from 127.0.0.1:UI_HOST_PORT / API_HOST_PORT.
+# Public access: the server's common Caddy (RetinueSoft/VpsSetup caddy/sites/cscmasterpro.caddy) serves
+# https://csc.retinuesoft.com and https://<ip>:8088 (UI), :8188 (API) from 127.0.0.1:UI_HOST_PORT / API_HOST_PORT.
 # Settings: /root/common/.env (shared) + /root/common/env/cscmasterpro.env, passed by update.sh / app-compose.
 #
 # The images are built by GitHub Actions from the release branch (.github/workflows/docker-image.yml).
