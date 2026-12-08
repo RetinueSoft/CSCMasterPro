@@ -366,7 +366,7 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
           if (a.hasPortalForm && a.canNumber != null) ...[
             _portalStep(4, 'Application form (${a.serviceCode})', _formDone.contains(a.status),
                 _ServiceFormCard(application: a, onChanged: () => _afterStep(4))),
-            _portalStep(5, 'Documents on e-Sevai', _paymentDone.contains(a.status), _PortalDocumentsCard(application: a, onUpload: _upload)),
+            _portalStep(5, 'Documents on e-Sevai', _paymentDone.contains(a.status), _PortalDocumentsCard(application: a, onUpload: _upload, onPaid: _load)),
           ],
         ],
       ];
@@ -1122,11 +1122,7 @@ class _ServiceFormCardState extends ConsumerState<_ServiceFormCard> {
                     "You check it and give what is missing; e-Sevai's Submit only when you press it."),
               ),
               const SizedBox(width: 12),
-              TextButton(
-                onPressed: _working ? null : () => _open(saved: true),
-                child: const Text('Already applied: open saved application'),
-              ),
-              const SizedBox(width: 8),
+              // e-Sevai opened a new application form after the CAN: no saved application to open.
               FilledButton.icon(
                 onPressed: _working ? null : _open,
                 icon: const Icon(Icons.edit_document),
@@ -1144,7 +1140,10 @@ class _ServiceFormCardState extends ConsumerState<_ServiceFormCard> {
 /// Step 5: the application's documents onto e-Sevai's upload page, after the form was
 /// submitted. Payment on e-Sevai stays with the operator.
 class _PortalDocumentsCard extends ConsumerStatefulWidget {
-  const _PortalDocumentsCard({required this.application, required this.onUpload});
+  const _PortalDocumentsCard({required this.application, required this.onUpload, this.onPaid});
+
+  /// Paid on e-Sevai: the application is read again (step 5 done).
+  final VoidCallback? onPaid;
   final Application application;
 
   /// Uploads a file into one of the application's slots (the screen's own Upload).
@@ -1213,6 +1212,59 @@ class _PortalDocumentsCardState extends ConsumerState<_PortalDocumentsCard> {
           _previewProblems[r.portalText] = e.message;
         });
       }
+    }
+  }
+
+  /// The operator pressed "Pay by Cash on e-Sevai": after a check, the robot picks Cash on
+  /// e-Sevai's payment pages, agrees to the terms and presses Make Payment; e-Sevai's result page
+  /// comes back to print.
+  Future<void> _pay() async {
+    final fee = RegExp(r'fee Rs\. ([\d,.]+)').firstMatch(_message ?? '')?.group(1);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Pay on e-Sevai by Cash?'),
+        content: Text('${fee == null ? 'e-Sevai shows the fee on its payment page.' : 'e-Sevai fee: Rs. $fee.'}\n\n'
+            "The robot picks Cash, agrees to e-Sevai's terms and presses Make Payment. The fee is taken "
+            "from the shop's e-Sevai account. This cannot be undone here."),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Pay by Cash')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => (_working = true, _message = 'Paying on e-Sevai (Cash)…'));
+    try {
+      final (message, receipt) = await ref.read(applicationRepositoryProvider).payOnEsevai(widget.application.id);
+      if (!mounted) return;
+      setState(() => _message = message);
+      await showDialog<void>(
+        context: context,
+        builder: (c) => Dialog(
+          child: SizedBox(
+            width: MediaQuery.of(c).size.width * 0.8,
+            height: MediaQuery.of(c).size.height * 0.9,
+            child: Column(children: [
+              ListTile(title: const Text('e-Sevai after payment'), subtitle: Text(message)),
+              Expanded(child: SingleChildScrollView(child: Image.memory(receipt, fit: BoxFit.fitWidth))),
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                  TextButton(onPressed: () => Navigator.pop(c), child: const Text('Close')),
+                  const SizedBox(width: 8),
+                  FilledButton.icon(onPressed: () => printImage(receipt), icon: const Icon(Icons.print), label: const Text('Print')),
+                ]),
+              ),
+            ]),
+          ),
+        ),
+      );
+      widget.onPaid?.call();
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _message = e.message);
+    } finally {
+      if (mounted) setState(() => _working = false);
     }
   }
 
@@ -1485,6 +1537,16 @@ class _PortalDocumentsCardState extends ConsumerState<_PortalDocumentsCard> {
                 icon: const Icon(Icons.payments_outlined),
                 label: Text(pending.isEmpty ? 'Go to e-Sevai payment' : 'Upload ${pending.length} and go to payment'),
               ),
+              // e-Sevai's payment page is open: the robot pays by Cash only when the operator presses this.
+              if (allOnPortal) ...[
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  style: FilledButton.styleFrom(backgroundColor: Colors.green.shade700),
+                  onPressed: _working ? null : _pay,
+                  icon: const Icon(Icons.currency_rupee),
+                  label: const Text('Pay by Cash on e-Sevai'),
+                ),
+              ],
             ]),
             if (pending.isNotEmpty && !allChecked)
               const Align(

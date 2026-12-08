@@ -142,7 +142,8 @@ public record FormField(
     string Name, string Label, string Selector, FormFieldKind Kind, string[] Keys,
     bool Required = false, FormGuess Guess = FormGuess.None, bool ReadOnly = false, string[]? CopyTo = null,
     string? ShownWhen = null, string? Default = null, string? PressWhen = null, int RationMember = 0, bool Later = false,
-    bool Auto = false, string[]? Reloads = null);
+    bool Auto = false, string[]? Reloads = null, string? DateFormat = null);
+// DateFormat: how the portal's date box takes a date (.NET format, e.g. "dd/MM/yyyy"); default dd/MM/yyyy.
 // Reloads: the list e-Sevai loads again when this one changes (district > taluk > village,
 // community > caste); only then does the robot wait for it after a pick.
 // Auto: not shown in the app; the robot works it out when filling (e.g. the appellation from
@@ -286,7 +287,7 @@ public static class PortalFormMaps
     /// come from the CAN (shown for checking, never typed); the operator gives the marital
     /// status (Widow), community, spouse and the marriage and death details. The two
     /// addresses (CA_* / PA_*) are the CAN's and are left alone. The dates are typed as dd/MM/yyyy
-    /// (not yet seen filled on the live form). The Relationship list has no id on the form: it is
+    /// as dd-MMM-yyyy (10-Aug-1992). The Relationship list has no id on the form: it is
     /// found by its recorded choices (Father / Husband / Guardian / Mother).
     public static readonly PortalFormMap TnWidowCertificate = new("tn.REV-109", "Widow Certificate (REV-109)",
         "[id='AD_DODID']",
@@ -304,8 +305,9 @@ public static class PortalFormMaps
             new("email", "Email Id", "[id='CD_EmailID']", FormFieldKind.Text, [], ReadOnly: true),
             new("spouseName", "Spouse's Name", "[id='AD_SpouseNameID']", FormFieldKind.Text, [CanonicalKeys.SpouseNameEn], true),
             new("spouseNameTa", "Spouses Name In Tamil", "[id='AD_SpouseNameinTamilID']", FormFieldKind.Text, [], true),
-            new("marriageDate", "Date of Marriage", "DateofMarriageId", FormFieldKind.Date, []),
-            new("deathDate", "Date Of Death", "AD_DODID", FormFieldKind.Date, [], true),
+            // e-Sevai's GWT date boxes take dates like 10-Aug-1992 (seen on the live form, 2026-12-08).
+            new("marriageDate", "Date of Marriage", "DateofMarriageId", FormFieldKind.Date, [], DateFormat: "dd-MMM-yyyy"),
+            new("deathDate", "Date Of Death", "AD_DODID", FormFieldKind.Date, [], true, DateFormat: "dd-MMM-yyyy"),
             new("deathCertNo", "Death certificate No.", "[id='AD_DeathCertificateNoID']", FormFieldKind.Text, [], true),
         ],
         "[id='btnSubmit']");
@@ -392,7 +394,18 @@ public static class PortalUploadMaps
     public const string UploadedTable = "[id='ss:docTable:tb']";
     /// The citizen's self-declaration form to print and sign; payment stays with the operator.
     public const string SelfDeclarationLink = "[id='ss:decForm1']";
-    public const string PayButton = "[id='ss:paymentCitizen']";
+    /// "Make Payment" on the upload page (RECORDED 2026-12-08: ss:payment; older ss:paymentCitizen).
+    public const string PayButton = "[id='ss:payment'], [id='ss:paymentCitizen']";
+
+    // Payment, RECORDED 2026-12-08 (three pages after Make Payment):
+    // 1. tnedistrict fillpaymentdtl.xhtml: Payment Type (Cash only) and Make Payment.
+    public const string PaymentTypeList = "[id='paymentForm:cardtypeid']";
+    public const string PaymentDetailsSubmit = "[id='paymentForm:payment']";
+    // 2. tnesevai Payment/MakePayment.aspx: Cash (pay mode W), I agree to Terms, Make Payment.
+    public const string PaymentCashChoice = "[id='paytypeW']";
+    public const string PaymentTerms = "[id='cbTermsAndConditions']";
+    public const string PaymentContinue = "[id='ContentPlaceHolderTop_btnContinue']";
+    // 3. tnesevai Payment/ProcessPayment.aspx, then e-Sevai's result (acknowledgement to print).
 
     /// Per service: e-Sevai's document types (as their names start) and the uploads for them.
     public static readonly IReadOnlyDictionary<string, IReadOnlyList<PortalUploadDoc>> Services = new Dictionary<string, IReadOnlyList<PortalUploadDoc>>

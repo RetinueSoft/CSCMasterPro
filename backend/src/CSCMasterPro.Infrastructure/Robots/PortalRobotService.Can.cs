@@ -350,6 +350,12 @@ public sealed partial class PortalRobotService
             if (el.tagName === 'SELECT') extra = ' options=' + JSON.stringify(Array.from(el.options).map(o => clean(o.text).slice(0, 40)).slice(0, 40));
             if (type === 'radio' || type === 'checkbox') extra = ' value=' + JSON.stringify(el.value) + ' text=' + JSON.stringify(clean(el.parentElement ? el.parentElement.innerText : '').slice(0, 40));
             if (type === 'submit' || type === 'button' || el.tagName === 'BUTTON') extra = ' text=' + JSON.stringify(clean(el.value || el.innerText).slice(0, 40));
+            // What a box holds now (to see e.g. the date format the portal shows); long numbers
+            // (Aadhaar, mobile) are hidden.
+            if ((type === 'text' || type === 'textarea' || type === 'date') && el.value)
+              extra += ' value=' + JSON.stringify(clean(el.value).replace(/\d{8,}/g, '########').slice(0, 60));
+            if (el.tagName === 'SELECT' && el.selectedIndex > 0) extra += ' picked=' + JSON.stringify(clean(el.options[el.selectedIndex].text).slice(0, 40));
+            if (el.placeholder) extra += ' placeholder=' + JSON.stringify(el.placeholder);
             out.push(`${visible(el) ? 'V' : '-'} ${type} id=${el.id} name=${el.name} label=${JSON.stringify(labelOf(el))}` +
                      `${el.required ? ' required' : ''}${el.maxLength > 0 ? ' maxlength=' + el.maxLength : ''}${el.disabled ? ' disabled' : ''}${el.readOnly ? ' readonly' : ''}${extra}`);
           });

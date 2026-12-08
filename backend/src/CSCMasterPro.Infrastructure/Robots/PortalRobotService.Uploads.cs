@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using CSCMasterPro.Domain.Common;
 using Microsoft.Extensions.Logging;
 using Microsoft.Playwright;
@@ -197,6 +198,90 @@ public sealed partial class PortalRobotService
         }
     }
 
+    /// The fee shown on a payment page ("Rs. 60.00", "Amount : 60"), if any.
+    private static async Task<string?> FeeOnPageAsync(IPage page)
+    {
+        var text = await page.Locator("body").InnerTextAsync();
+        var m = Regex.Match(text, @"(?:Rs\.?|₹|INR|Amount|Total|Fee)[^\d\n]{0,30}(\d[\d,]*(?:\.\d{1,2})?)", RegexOptions.IgnoreCase);
+        return m.Success ? m.Groups[1].Value : null;
+    }
+
+    /// The operator pressed "Pay by Cash on e-Sevai" (after seeing the fee): Cash is picked on
+    /// e-Sevai's payment pages, the terms ticked and Make Payment pressed (as recorded). Returns
+    /// e-Sevai's last page as a picture, to print (the acknowledgement).
+    public async Task<OperationResult<(string Message, byte[] Receipt)>> PayByCashAsync(CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            // Payment details (tnedistrict): Payment Type Cash, Make Payment.
+            if (await PageWithAsync(PortalUploadMaps.PaymentTypeList) is { } details)
+            {
+                var list = details.Locator(PortalUploadMaps.PaymentTypeList).First;
+                var cash = (await WaitForOptionsAsync(list, TimeSpan.FromSeconds(3))).FirstOrDefault(o => o.Text.Contains("Cash", StringComparison.OrdinalIgnoreCase));
+                if (cash.Value is not null) await list.SelectOptionAsync(new SelectOptionValue { Value = cash.Value });
+                await SettleListsAsync(details);
+                var known = (_context?.Pages ?? []).ToHashSet();
+                await details.Locator(PortalUploadMaps.PaymentDetailsSubmit).First.ClickAsync();
+                logger.LogInformation("Payment details: Cash, Make Payment pressed");
+                await SettleAsync(details);
+                foreach (var w in (_context?.Pages ?? []).Where(p => !known.Contains(p))) HookDialogs(w);
+            }
+
+            // tnesevai MakePayment: Cash, I agree, Make Payment.
+            IPage? pay = null;
+            for (var i = 0; i < 30 && pay is null; i++)
+            {
+                pay = await PageWithAsync(PortalUploadMaps.PaymentContinue);
+                if (pay is null) await Task.Delay(500, ct);
+            }
+            if (pay is null)
+            {
+                if (Page is { IsClosed: false } here) await RecordFormAsync(here, FormFileName(here.Url));
+                return OperationResult<(string, byte[])>.Invalid("e-Sevai's payment page (Cash / Make Payment) did not open. Look at the e-Sevai window; its page was recorded.");
+            }
+            var fee = await FeeOnPageAsync(pay);
+            var cashChoice = pay.Locator(PortalUploadMaps.PaymentCashChoice).First;
+            if (await cashChoice.CountAsync() > 0 && !await cashChoice.IsCheckedAsync()) await cashChoice.CheckAsync();
+            var terms = pay.Locator(PortalUploadMaps.PaymentTerms).First;
+            if (await terms.CountAsync() > 0 && !await terms.IsCheckedAsync()) await terms.CheckAsync();
+            _lastDialog = null;
+            var before = pay.Url;
+            await pay.Locator(PortalUploadMaps.PaymentContinue).First.ClickAsync();
+            logger.LogInformation("Make Payment pressed (Cash){Fee}", fee is null ? "" : $", fee {fee}");
+
+            // Wait for e-Sevai to finish (ProcessPayment, then its result page).
+            var until = DateTime.UtcNow.AddSeconds(60);
+            while (DateTime.UtcNow < until)
+            {
+                await Task.Delay(1000, ct);
+                if (pay.IsClosed) break;
+                try { await WaitLoadAsync(pay); } catch (PlaywrightException) { }
+                if (pay.Url != before && !pay.Url.Contains("ProcessPayment", StringComparison.OrdinalIgnoreCase)) break;
+            }
+            var last = (_context?.Pages ?? []).Where(p => !p.IsClosed).LastOrDefault() ?? pay;
+            if (!pay.IsClosed) last = pay;
+            await SettleAsync(last);
+            await RecordFormAsync(last, FormFileName(last.Url));
+            var problems = (await PortalMessagesAsync(last)).Concat(await RedTextsAsync(last)).Where(IsErrorText).Distinct().ToList();
+            if (_lastDialog is { Length: > 0 } alert) problems.Insert(0, alert);
+            var receipt = await last.ScreenshotAsync(new() { FullPage = true, Type = ScreenshotType.Png });
+            var message = problems.Count > 0
+                ? $"e-Sevai says: {string.Join(" ", problems)}"
+                : $"Paid by Cash on e-Sevai{(fee is null ? "" : $" (Rs. {fee})")}. Print the acknowledgement.";
+            logger.LogInformation("Payment done: {Message} ({Url})", message, last.Url);
+            return OperationResult<(string, byte[])>.Success((message, receipt));
+        }
+        catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
+        {
+            return OperationResult<(string, byte[])>.Invalid($"Payment did not go through: {ex.Message.Split('\n')[0]}. Look at the e-Sevai window.");
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     /// Presses e-Sevai's proceed-to-payment button on the upload page. The operator has pressed
     /// the matching button in the app; the payment itself is done by the operator.
     public async Task<OperationResult<string>> ProceedToPaymentAsync(CancellationToken ct)
@@ -211,8 +296,12 @@ public sealed partial class PortalRobotService
                 return OperationResult<string>.Invalid("e-Sevai shows no payment button yet. Look at the e-Sevai window.");
             await pay.ClickAsync();
             await SettleAsync(page);
-            logger.LogInformation("Payment page opened");
-            return OperationResult<string>.Success("e-Sevai's payment page is open: make the payment in the e-Sevai window.");
+            var details = await PageWithAsync(PortalUploadMaps.PaymentTypeList) ?? page;
+            await RecordFormAsync(details, FormFileName(details.Url));
+            var fee = await FeeOnPageAsync(details);
+            logger.LogInformation("Payment page opened{Fee}", fee is null ? "" : $", fee {fee}");
+            return OperationResult<string>.Success(
+                $"e-Sevai's payment page is open{(fee is null ? "" : $" (fee Rs. {fee})")}. Press Pay by Cash on e-Sevai to pay and print.");
         }
         catch (Exception ex) when (ex is PlaywrightException or TimeoutException)
         {

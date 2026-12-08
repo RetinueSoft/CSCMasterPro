@@ -359,7 +359,11 @@ public sealed partial class PortalRobotService
             }
             if (f.Kind != FormFieldKind.Select)
             {
-                fields.Add(new(f.Name, f.Label, KindName(f.Kind), known ?? GuessText(f, profile), null, f.Required, ShownWhen: f.ShownWhen));
+                // What e-Sevai already shows (e.g. from the CAN) comes before a guess.
+                // (Not for family members: they share one set of boxes on the portal.)
+                var shared = map.Count(x => x.Selector == f.Selector) > 1;
+                var onPortal = f.Kind == FormFieldKind.Check || shared ? null : await PortalValueAsync(page, f);
+                fields.Add(new(f.Name, f.Label, KindName(f.Kind), known ?? onPortal ?? GuessText(f, profile), null, f.Required, ShownWhen: f.ShownWhen));
                 continue;
             }
             var select = page.Locator(f.Selector).First;
@@ -369,7 +373,12 @@ public sealed partial class PortalRobotService
             var options = await select.IsVisibleAsync()
                 ? await WaitForOptionsAsync(select, TimeSpan.FromSeconds(reloading ? 5 : f.Guess == FormGuess.None ? 1 : 2))
                 : [];
-            var choice = known is not null && options.Any(o => o.Value == known) ? known : GuessOption(f, options, profile);
+            // A choice e-Sevai already shows (e.g. the community from the CAN) is kept, unless the
+            // field always takes one value (marital status Widow for the widow certificate).
+            var current = options.Count > 0 ? await select.InputValueAsync() : "";
+            var kept = current.Length > 0 && options.Any(o => o.Value == current) && f.Guess != FormGuess.Widow
+                       && map.Count(x => x.Selector == f.Selector) == 1 ? current : null;
+            var choice = known is not null && options.Any(o => o.Value == known) ? known : kept ?? GuessOption(f, options, profile);
             if (choice is not null && await select.InputValueAsync() != choice)
             {
                 await select.SelectOptionAsync(new SelectOptionValue { Value = choice });
@@ -496,7 +505,7 @@ public sealed partial class PortalRobotService
             {
                 FormFieldKind.Text => await TypeOrKeptAsync(page, f.Selector, value),
                 FormFieldKind.Digits => await TypeOrKeptAsync(page, f.Selector, new string(value.Where(char.IsDigit).ToArray())),
-                FormFieldKind.Date => await SetDateAsync(page, f.Selector, value),
+                FormFieldKind.Date => await SetDateAsync(page, f.Selector, value, f.DateFormat),
                 FormFieldKind.Check => await TickAsync(page, f.Selector, value == "true"),
                 FormFieldKind.Radio => await ClickRadioAsync(page, f.Selector, value),
                 _ => await PickValueAsync(page, f.Selector, value),
@@ -510,6 +519,21 @@ public sealed partial class PortalRobotService
             logger.LogInformation("Form field {Field}: {Result}", f.Name, ok ? "filled" : "NOT filled");
         }
         return problems;
+    }
+
+    /// What a text or date box shows on e-Sevai now (null when empty); a date as yyyy-MM-dd.
+    private static async Task<string?> PortalValueAsync(IPage page, FormField f)
+    {
+        var selector = f.Kind == FormFieldKind.Date ? $"[id='{f.Selector}InputDate'], [id='{f.Selector}']" : f.Selector;
+        var box = page.Locator(selector).First;
+        if (await box.CountAsync() == 0) return null;
+        string text;
+        try { text = (await box.InputValueAsync(new() { Timeout = 2000 })).Trim(); }
+        catch (Exception ex) when (ex is PlaywrightException or TimeoutException) { return null; }
+        if (text.Length == 0) return null;
+        if (f.Kind != FormFieldKind.Date) return f.Kind == FormFieldKind.Digits ? new string(text.Where(char.IsDigit).ToArray()) : text;
+        string[] formats = [f.DateFormat ?? "dd/MM/yyyy", "dd/MM/yyyy", "dd-MM-yyyy", "yyyy-MM-dd", "dd-MMM-yyyy", "dd MMM yyyy", "MMM d, yyyy", "MM/dd/yyyy", "d/M/yyyy"];
+        return DateOnly.TryParseExact(text, formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d.ToString("yyyy-MM-dd") : null;
     }
 
     /// The appellation from the gender and marital status the operator picked: Thiru for a man;
@@ -906,31 +930,44 @@ public sealed partial class PortalRobotService
     /// Date picker (RichFaces calendar with a read-only box, id = calendar id + "InputDate"):
     /// set through the calendar's own script when the page has it, else type into the box.
     /// The value is checked afterwards. Profile dates are yyyy-MM-dd; the portal shows dd/MM/yyyy.
-    private static async Task<bool> SetDateAsync(IPage page, string calendarId, string isoDate)
+    /// Puts a date (yyyy-MM-dd from the app) into the portal's date box: a RichFaces calendar is
+    /// set through its own script; any other date box (e.g. GWT on the widow form) is typed like
+    /// a person, in the field's DateFormat, and left with Tab so the portal reads it. True when the
+    /// box then shows that date.
+    private static async Task<bool> SetDateAsync(IPage page, string calendarId, string isoDate, string? format = null)
     {
         if (!DateOnly.TryParseExact(isoDate, "yyyy-MM-dd", out var date)) return false;
-        var text = date.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
-        var set = await page.EvaluateAsync<bool>("""
-            ([id, y, m, d, text]) => {
+        var richFaces = await page.EvaluateAsync<bool>("""
+            ([id, y, m, d]) => {
               try {
                 const rf = window.RichFaces;
                 const cal = rf && (rf.component ? rf.component(id) : (rf.$ ? rf.$(id) : null));
                 if (cal && cal.setValue) { cal.setValue(new Date(y, m - 1, d)); return true; }
-              } catch (e) { /* type into the box instead */ }
-              const box = document.getElementById(id + 'InputDate') || document.getElementById(id);
-              if (!box) return false;
-              box.removeAttribute('readonly');
-              box.value = text;
-              box.dispatchEvent(new Event('input', { bubbles: true }));
-              box.dispatchEvent(new Event('change', { bubbles: true }));
-              box.dispatchEvent(new Event('blur'));
-              return true;
+              } catch (e) { /* not a RichFaces calendar */ }
+              return false;
             }
-            """, new object[] { calendarId, date.Year, date.Month, date.Day, text });
-        if (!set) return false;
-        var shown = await page.EvaluateAsync<string>(
-            "id => { const b = document.getElementById(id + 'InputDate') || document.getElementById(id); return b ? b.value : ''; }", calendarId);
-        return shown.Length == 0 || shown.Replace('-', '/') == text || shown.Contains(date.Year.ToString(CultureInfo.InvariantCulture));
+            """, new object[] { calendarId, date.Year, date.Month, date.Day });
+        var box = page.Locator($"[id='{calendarId}InputDate'], [id='{calendarId}']").First;
+        if (await box.CountAsync() == 0) return false;
+        string[] formats = [.. new[] { format ?? "dd/MM/yyyy", "dd/MM/yyyy", "dd-MM-yyyy", "MMM d, yyyy", "d MMM yyyy", "dd-MMM-yyyy", "yyyy-MM-dd", "MM/dd/yyyy" }.Distinct()];
+        bool Shows(string shown) =>
+            DateOnly.TryParseExact(shown.Trim(), formats, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out var back) && back == date;
+        if (richFaces) return await box.InputValueAsync() is var v && (v.Length == 0 || Shows(v));
+
+        // Typed like a person. The portal's own format is not always the one written on the page:
+        // when the box refuses one (GWT marks it "dateBoxFormatError"), the next is tried.
+        foreach (var f in formats)
+        {
+            await box.EvaluateAsync("b => b.removeAttribute('readonly')");
+            await box.ClickAsync();
+            await box.FillAsync("");
+            await box.PressSequentiallyAsync(date.ToString(f, CultureInfo.InvariantCulture), new() { Delay = 30 });
+            await box.PressAsync("Tab");   // the portal reads the date when the box is left
+            await page.Keyboard.PressAsync("Escape");   // close a date picker left open
+            var refused = await box.EvaluateAsync<bool>("b => b.classList.contains('dateBoxFormatError') || b.getAttribute('aria-invalid') === 'true'");
+            if (!refused && Shows(await box.InputValueAsync())) return true;
+        }
+        return false;
     }
 
     private static async Task<string> OptionTextsAsync(ILocator select) =>

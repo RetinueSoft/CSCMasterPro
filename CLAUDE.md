@@ -17,7 +17,9 @@ Sibling repos follow the same patterns: `../IDManageraNew` (Clean Architecture,
   registration that button is "Confirm OTP and Register": the operator has checked the
   details, typed the citizen's OTP and pressed it. For a service's application form (e.g.
   REV-101) it is "Fill and Submit on e-Sevai", pressed after checking the form in the app.
-  For the document upload page it is "Upload and go to payment", pressed after the operator checked each prepared picture is readable: the robot uploads and opens e-Sevai's payment page. Pay stays with the operator.
+  For the document upload page it is "Upload and go to payment", pressed after the operator checked each prepared picture is readable: the robot uploads and opens e-Sevai's payment page. Payment is "Pay by Cash on e-Sevai"
+  (decided 2026-12-08), pressed after the operator saw the fee: the robot picks Cash, ticks the
+  terms and presses Make Payment, then brings e-Sevai's result page back to print. Never on its own.
 - ID images and Aadhaar data stay on the shop PC: no cloud OCR or upload.
 - Exception (decided by the shop 2026-12-08): English-to-Tamil typing in Tamil boxes sends only
   the word being typed (English letters, no digits) through our server to Google Input Tools

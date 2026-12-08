@@ -11,13 +11,17 @@ namespace CSCMasterPro.Infrastructure.Robots;
 /// that opens is read as it is (nothing is changed) for the operator to check.
 public sealed partial class PortalRobotService
 {
-    /// e-Sevai's "Service Already applied with same CAN Number" (on the page or in an alert).
+    /// e-Sevai's "Service Already applied with same CAN Number" (in an alert or on the page).
+    /// Not when the service's application form has opened (a new application), and only e-Sevai's
+    /// own sentence: other text that happens to say "already applied" does not count.
     private async Task<bool> AlreadyAppliedAsync(IPage page)
     {
-        const string phrase = "already applied";
-        if (_lastDialog?.Contains(phrase, StringComparison.OrdinalIgnoreCase) == true) return true;
-        var text = await page.Locator("body").InnerTextAsync();
-        return text.Contains(phrase, StringComparison.OrdinalIgnoreCase);
+        var sentence = new Regex(@"already\s+applied\s+with\s+(the\s+)?same\s+CAN", RegexOptions.IgnoreCase);
+        if (_status.OpenServiceCode is { } code && PortalFormMaps.ServiceForms.TryGetValue(code, out var map)
+            && await FormPageAsync(map) is not null)
+            return false;   // the new application form is open
+        if (_lastDialog is { } alert && sentence.IsMatch(alert)) return true;
+        return sentence.IsMatch(await page.Locator("body").InnerTextAsync());
     }
 
     /// Opens the saved application of this service and applicant, and reads its form. When it is

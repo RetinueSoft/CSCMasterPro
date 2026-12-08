@@ -162,6 +162,11 @@ class ApplicationRepository {
   Future<Application> completeDocuments(String id) => _api.call(
       (d) => d.post('/api/applications/$id/documents/complete'), (data) => Application.fromJson(data));
 
+  /// The operator pressed "Pay by Cash on e-Sevai": e-Sevai's message and its result page (PNG) to print.
+  Future<(String, Uint8List)> payOnEsevai(String id) => _api.call(
+      (d) => d.post('/api/applications/$id/portal-documents/pay', options: Options(receiveTimeout: const Duration(minutes: 3))),
+      (data) => (data['message'] as String, base64Decode(data['receipt'] as String)));
+
   /// English-to-Tamil typing: Tamil spellings for the word being typed (the last one: as typed).
   Future<List<String>> tamilSuggestions(String word) => _api.call(
       (d) => d.get('/api/typing/tamil', queryParameters: {'text': word}),

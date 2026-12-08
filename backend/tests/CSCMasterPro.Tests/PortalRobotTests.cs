@@ -605,9 +605,15 @@ public class PortalRobotTests : IAsyncLifetime
         <select><option></option><option selected>Father</option><option>Husband</option><option>Guardian</option><option>Mother</option></select>
         <input id="AD_FGNameID" value="Raman" />
         <select id="AD_MaritalStatusID"><option></option><option selected>Married</option><option>Widow</option></select>
-        <select id="AD_CommunityID"><option></option><option>BC</option><option>MBC</option></select>
-        <input id="AD_SpouseNameID" /><input id="AD_SpouseNameinTamilID" />
+        <select id="AD_CommunityID"><option></option><option>BC</option><option selected>MBC</option></select>
+        <input id="AD_SpouseNameID" value="Jayaraman" /><input id="AD_SpouseNameinTamilID" value="ஜெயராமன்" />
         <input id="DateofMarriageId" /><input id="AD_DODID" /><input id="AD_DeathCertificateNoID" />
+        <script>
+          // Like e-Sevai's GWT date box: it takes "09-Mar-2024" only; anything else is marked as an error.
+          document.getElementById('AD_DODID').addEventListener('blur', function () {
+            this.classList.toggle('dateBoxFormatError', !/^\d{2}-[A-Z][a-z]{2}-\d{4}$/.test(this.value));
+          });
+        </script>
         <button id="btnSubmit" onclick="location.href='upload.html'">Submit</button>
         </body></html>
         """;
@@ -625,13 +631,14 @@ public class PortalRobotTests : IAsyncLifetime
 
         Assert.True(await _robot.IsFormOpenAsync(map));
         var form = (await _robot.OpenServiceFormAsync(map,
-            new Dictionary<string, string> { ["community"] = "MBC", [CanonicalKeys.SpouseNameEn] = "Murugan" }, null, default)).Value!;
+            new Dictionary<string, string> { ["community"] = "BC", [CanonicalKeys.SpouseNameEn] = "Murugan" }, null, default)).Value!;
         var f = form.Fields.ToDictionary(x => x.Name);
         Assert.Equal(("Lakshmi", "Raman"), (f["appName"].Value, f["fatherName"].Value));
         Assert.True(f["appName"].ReadOnly);
         Assert.Equal("Father", f["relation"].Value);   // found by its choices: the list has no id
         Assert.Contains("Widow", f["marital"].Options!.Select(o => o.Text));
-        Assert.Equal("Murugan", f["spouseName"].Value);
+        // Already filled on e-Sevai (from the CAN): kept, not the application's guesses.
+        Assert.Equal(("Jayaraman", "ஜெயராமன்", "MBC"), (f["spouseName"].Value, f["spouseNameTa"].Value, f["community"].Value));
 
         var filled = (await _robot.FillServiceFormAsync(map, new Dictionary<string, string>
         {
@@ -640,8 +647,8 @@ public class PortalRobotTests : IAsyncLifetime
         }, default)).Value!;
         Assert.Equal("submit", filled.Stage);
         Assert.Equal("Widow", await _robot.Page.Locator("[id='AD_MaritalStatusID'] option:checked").InnerTextAsync());
-        Assert.Equal("09/03/2024", await _robot.Page.InputValueAsync("[id='AD_DODID']"));
-        Assert.Equal("12/05/2010", await _robot.Page.InputValueAsync("[id='DateofMarriageId']"));
+        Assert.Equal("09-Mar-2024", await _robot.Page.InputValueAsync("[id='AD_DODID']"));
+        Assert.Equal("12-May-2010", await _robot.Page.InputValueAsync("[id='DateofMarriageId']"));
         Assert.Equal("D-123", await _robot.Page.InputValueAsync("[id='AD_DeathCertificateNoID']"));
 
         var done = (await _robot.SubmitServiceFormAsync(map, default)).Value!;

@@ -126,6 +126,15 @@ public static class ApplicationEndpoints
                 ? Results.File(result.Value.Content, result.Value.ContentType)
                 : result.ToHttpResult();
         });
+        // The operator pressed "Pay by Cash on e-Sevai": the robot pays; e-Sevai's result page comes
+        // back as a picture (PNG, base64) to print, with its message.
+        group.MapPost("/{id:guid}/portal-documents/pay", async (Guid id, HttpContext http, PortalDocumentService s, CancellationToken ct) =>
+        {
+            var result = await s.PayAsync(id, http.User.UserId(), ct);
+            return result.Status != ResultStatus.Success
+                ? result.ToHttpResult()
+                : Results.Ok(new { message = result.Value.Message, receipt = Convert.ToBase64String(result.Value.Receipt) });
+        });
         group.MapPost("/{id:guid}/portal-documents/upload", async (Guid id, PortalUploadRequest r, HttpContext http, PortalDocumentService s, CancellationToken ct) =>
             (await s.UploadAsync(id, r, http.User.UserId(), ct)).ToHttpResult());
 

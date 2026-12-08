@@ -146,6 +146,20 @@ public class PortalDocumentService(
             : plan;
     }
 
+    /// The operator pressed "Pay by Cash on e-Sevai": the robot pays by Cash on e-Sevai's payment
+    /// pages and returns e-Sevai's result page as a picture, to print. The application is then
+    /// Submitted. (Payment on e-Sevai is pressed only on this operator's press.)
+    public async Task<OperationResult<(string Message, byte[] Receipt)>> PayAsync(Guid applicationId, Guid userId, CancellationToken ct)
+    {
+        var paid = await robot.PayByCashAsync(ct);
+        if (paid.Status != ResultStatus.Success) return paid;
+        db.Audit(userId, "portal.paid_cash", note: $"application {applicationId}: {paid.Value.Message}");
+        await db.SaveChangesAsync(ct);
+        if (!paid.Value.Message.StartsWith("e-Sevai says", StringComparison.Ordinal))
+            await applications.AdvanceAsync(applicationId, JobStatus.Submitted, ct);
+        return paid;
+    }
+
     /// e-Sevai's self-declaration form, for the operator to print and have signed; the signed
     /// copy is then uploaded like any document.
     public async Task<OperationResult<(byte[] Content, string ContentType)>> SelfDeclarationAsync(
