@@ -39,7 +39,7 @@ Server address: `http://localhost:5080`.
 
 An admin downloads `CSCMasterPro.Agent-Setup.exe` from **Config > Storage** (built by GitHub on every
 agent change, `.github/workflows/agent-installer.yml`) and runs it on the PC: it asks for the install
-folder and the installer key (`https://server#key`, shown by Create agent key), then installs per user
+folder and the installer key (`https://csc.retinuesoft.com#key` on the VPS, shown by Create agent key), then installs per user
 (no admin rights), adds itself to the Startup folder and the Start menu, and starts in the tray. The
 same exe is the agent: `Installer.cs` / `InstallForm.cs` run when its name contains "setup" (or with
 `--install`); `--uninstall` is the Settings > Apps entry. Steps and relaunching:
