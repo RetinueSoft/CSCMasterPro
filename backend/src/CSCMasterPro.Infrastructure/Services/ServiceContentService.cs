@@ -143,7 +143,8 @@ public class ServiceContentService(CscDbContext db)
         return OperationResult<ServiceContent>.Success(new ServiceContent(s.Key, s.Code, s.Name, request.Verified, rules.Questions, rules.Documents));
     }
 
-    private void AddRows(string serviceKey, IReadOnlyList<ServiceQuestion> questions, IReadOnlyList<DocumentRequirement> documents)
+    /// Adds the rows (the caller saves); used by the editor, the seed and ServiceSetupTransferService.
+    internal void AddRows(string serviceKey, IReadOnlyList<ServiceQuestion> questions, IReadOnlyList<DocumentRequirement> documents)
     {
         for (var i = 0; i < questions.Count; i++)
         {

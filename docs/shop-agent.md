@@ -35,8 +35,9 @@ dotnet run --project backend/src/CSCMasterPro.Agent
 
 Server address: `http://localhost:5080`.
 
-## Installing on a shop PC (planned)
+## Installing on a shop PC
 
-`dotnet publish -c Release -r win-x64 --self-contained` gives a folder with
-`CSCMasterPro.Agent.exe` and `tessdata`. Copy it to the PC and add a shortcut to the Windows
-Startup folder. No admin rights, IIS or .NET install are needed.
+`deploy/publish-agent.ps1` builds `dist/CSCMasterPro.Agent-<version>.zip`: a self-contained folder
+with `CSCMasterPro.Agent.exe` and `tessdata`. Unzip it on the PC, pair it with the server address
+(`https://<server-ip>:8088` on the VPS) and add a shortcut to the Windows Startup folder. No admin
+rights, IIS or .NET install are needed. Steps: `docs/deploy-vps.md`, "Shop Agent on each shop PC".

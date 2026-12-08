@@ -18,6 +18,7 @@ public static class AuditActions
     public const string ServiceActivated = "settings.service.activated";
     public const string ServiceDeactivated = "settings.service.deactivated";
     public const string ServiceContentSaved = "settings.service.content_saved";
+    public const string ServiceSetupImported = "settings.service.setup_imported";
     public const string ApplicationDocumentViewed = "application.document.viewed";
     public const string AadhaarUsedForCanSearch = "aadhaar.used_for_can_search";
     public const string AadhaarTypedOnUpload = "aadhaar.typed_on_upload";

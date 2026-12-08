@@ -1,0 +1,98 @@
+# CSCMasterPro on the server: PostgreSQL 16 + the API + the web UI (nginx, which also forwards /api/ and
+# the Shop Agent's /hubs/ to the API). See docs/deploy-vps.md.
+# Public access: the server's common Caddy (VpsSetup caddy/sites/cscmasterpro.caddy, a copy is in
+# deploy/vpssetup/) serves https://<ip>:8088 (UI) and :8188 (API) from 127.0.0.1:UI_HOST_PORT / API_HOST_PORT.
+# Settings: /root/common/.env (shared) + /root/common/env/cscmasterpro.env, passed by update.sh / app-compose.
+#
+# The images are built by GitHub Actions from the release branch (.github/workflows/docker-image.yml).
+# On the server, update.sh downloads this file and keeps everything up to date:
+#   sudo /root/cscmasterpro/update.sh
+# Local build instead: docker compose build api ui
+#
+# This app has its own database (CSCMasterPro); the first start creates the schema and the reference data.
+# The admin login is created once with:  app-compose cscmasterpro exec api dotnet CSCMasterPro.Api.dll create-admin
+name: cscmasterpro
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: cscmasterpro-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: CSCMasterPro
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:-128MB}
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - max_connections=30
+    volumes:
+      - cscmasterpro-postgres-data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5437}:5432"   # only reachable from the server itself (SSH tunnel for pgAdmin/DBeaver)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d CSCMasterPro"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    mem_limit: ${POSTGRES_MEM_LIMIT:-512m}
+
+  api:
+    image: ghcr.io/retinuesoft/cscmasterpro-api:${APP_IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: cscmasterpro-api
+    restart: unless-stopped
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ASPNETCORE_URLS: http://+:8080
+      ConnectionStrings__Default: "Host=postgres;Port=5432;Database=CSCMasterPro;Username=postgres;Password=${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env};Maximum Pool Size=20"
+      DOTNET_gcServer: "0"
+      DOTNET_GCConserveMemory: "${API_GC_CONSERVE_MEMORY:-5}"
+      Jwt__Key: ${JWT_KEY:?set JWT_KEY in .env}
+      Jwt__ExpiryMinutes: ${JWT_EXPIRY_MINUTES:-720}
+      # The first admin's phone. Its password is never in a file: `create-admin` asks for it (docs/deploy-vps.md).
+      SeedAdmin__Phone: ${SEED_ADMIN_PHONE:-9943135008}
+      Storage__RetentionDays: ${STORAGE_RETENTION_DAYS:-90}
+      TZ: "${TZ:-Asia/Kolkata}"
+    volumes:
+      # Encryption keys (keys/) and any files the API keeps. Without the keys the encrypted
+      # Aadhaar numbers and portal passwords cannot be read: back this up with the database.
+      - cscmasterpro-api-data:/app/data
+    ports:
+      - "127.0.0.1:${API_HOST_PORT:-18188}:8080"   # only the server's common Caddy reaches it
+    # Ready once Kestrel listens, which is after the migrations and seeding at start-up.
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    mem_limit: ${API_MEM_LIMIT:-1g}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  ui:
+    image: ghcr.io/retinuesoft/cscmasterpro-ui:${APP_IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: cscmasterpro-ui
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${UI_HOST_PORT:-18088}:8080"    # only the server's common Caddy reaches it
+    mem_limit: ${UI_MEM_LIMIT:-64m}
+    depends_on:
+      - api
+
+volumes:
+  cscmasterpro-postgres-data:
+  cscmasterpro-api-data:

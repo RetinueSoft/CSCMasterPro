@@ -35,7 +35,8 @@ One-time setup on the shop PC:
    }
    ```
    The database and tables are created on first start; the first login is the
-   `SeedAdmin` phone/password (default `9999999999` / `Admin@123` - change it).
+   `SeedAdmin` phone/password (default `9943135008` / `Admin@123`, the password default only in
+   Development). On a server there is no default: see `docs/deploy-vps.md` (`create-admin`).
 2. OCR language files (English + Tamil):
    ```powershell
    powershell -ExecutionPolicy Bypass -File tools\get-tessdata.ps1

@@ -1,6 +1,7 @@
 using System.Text;
 using CSCMasterPro.Api.Agents;
 using CSCMasterPro.Api.Endpoints;
+using CSCMasterPro.Api.Setup;
 using CSCMasterPro.Domain.Entities;
 using CSCMasterPro.Infrastructure;
 using CSCMasterPro.Infrastructure.Agents;
@@ -56,6 +57,7 @@ builder.Services.AddScoped<CustomerService>();
 builder.Services.AddScoped<SettingsService>();
 builder.Services.AddScoped<ServiceContentService>();
 builder.Services.AddScoped<FirstStartService>();
+builder.Services.AddScoped<ServiceSetupTransferService>();
 builder.Services.AddScoped<ServiceAvailabilityService>();
 builder.Services.AddScoped<AadhaarDisplay>();
 builder.Services.AddScoped<ApplicationService>();
@@ -82,6 +84,9 @@ builder.Services.AddSingleton<IRexlBridge, FakeRexlBridge>();
 builder.Services.AddHostedService<RetentionWorker>();
 
 var jwtKey = builder.Configuration["Jwt:Key"] ?? throw new InvalidOperationException("Jwt:Key is not configured.");
+// A server must have its own key (Jwt__Key, docs/deploy-vps.md), never the placeholder from appsettings.json.
+if (!builder.Environment.IsDevelopment() && (jwtKey.StartsWith("REPLACE_") || jwtKey.Length < 32))
+    throw new InvalidOperationException("Set Jwt:Key (Jwt__Key) to a random secret of at least 32 characters.");
 builder.Services
     .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
     .AddJwtBearer(options => options.TokenValidationParameters = new TokenValidationParameters
@@ -102,6 +107,12 @@ builder.Services.AddCors(o => o.AddDefaultPolicy(p => p
     .AllowAnyHeader()
     .AllowAnyMethod()));
 
+// Setup commands print their result on standard output (export-services can write JSON there);
+// their logs go to standard error.
+if (AdminCommands.IsCommand(args) || ServiceCommands.IsCommand(args))
+    builder.Services.Configure<Microsoft.Extensions.Logging.Console.ConsoleLoggerOptions>(
+        o => o.LogToStandardErrorThreshold = LogLevel.Trace);
+
 var app = builder.Build();
 
 using (var scope = app.Services.CreateScope())
@@ -119,10 +130,13 @@ using (var scope = app.Services.CreateScope())
     var firstStart = scope.ServiceProvider.GetRequiredService<FirstStartService>();
     await firstStart.SeedReferenceDataAsync(CancellationToken.None);
 
-    // Server setup commands (docs/deploy-vps.md): `create-admin`, `admin-status`. They run
+    // Server setup commands (docs/deploy-vps.md): `create-admin`, `admin-status`,
+    // `export-services`, `import-services`. They run
     // against the database and exit; the web server is not started.
     if (AdminCommands.IsCommand(args))
         return await AdminCommands.RunAsync(args, firstStart, app.Configuration);
+    if (ServiceCommands.IsCommand(args))
+        return await ServiceCommands.RunAsync(args, scope.ServiceProvider.GetRequiredService<ServiceSetupTransferService>());
 
     // A brand new database gets one admin login, from SeedAdmin:Phone/Password. There is no
     // password in the repository: on a server it is typed with `create-admin` (or given once

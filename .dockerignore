@@ -1,0 +1,32 @@
+**/bin/
+**/obj/
+.git/
+.github/
+.vscode/
+.vs/
+.claude/
+.env
+docs/
+extension/
+tools/
+
+# Never in an image: this PC's data (ID images, encryption keys, robot profile) and secrets.
+**/data/
+**/appsettings.Local.json
+**/tessdata/
+**/*.traineddata
+
+# The Shop Agent is a Windows program, published separately (docs/deploy-vps.md).
+backend/src/CSCMasterPro.Agent/
+backend/tests/
+
+# Flutter build output and tooling caches
+**/build/
+**/.dart_tool/
+**/.idea/
+**/.flutter-plugins*
+frontend/cscpro_app/windows/
+frontend/cscpro_app/android/
+frontend/cscpro_app/ios/
+frontend/cscpro_app/linux/
+frontend/cscpro_app/macos/

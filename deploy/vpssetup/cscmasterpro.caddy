@@ -1,0 +1,25 @@
+# CSCMasterPro. UI https://<ip>:8088 (127.0.0.1:18088), API https://<ip>:8188 (127.0.0.1:18188).
+# The UI (nginx) forwards /api/ and the Shop Agent's /hubs/ (WebSocket) to the API itself, so the browser
+# and the Shop Agent only need the UI address.
+#
+# Copy of the file for RetinueSoft/VpsSetup: caddy/sites/cscmasterpro.caddy (docs/deploy-vps.md).
+
+https://{$SERVER_IP}:8088 {
+	import access_log
+	import ip_tls
+	encode zstd gzip
+	request_body {
+		max_size 32MB
+	}
+	reverse_proxy 127.0.0.1:18088
+}
+
+https://{$SERVER_IP}:8188 {
+	import access_log
+	import ip_tls
+	encode zstd gzip
+	request_body {
+		max_size 32MB
+	}
+	reverse_proxy 127.0.0.1:18188
+}

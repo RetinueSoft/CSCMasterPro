@@ -7,3 +7,9 @@ data/
 uploads/
 *.log
 tessdata/
+
+# Shop Agent zips (deploy/publish-agent.ps1)
+dist/
+
+# Local docker compose settings (docs/deploy-vps.md); secrets
+.env

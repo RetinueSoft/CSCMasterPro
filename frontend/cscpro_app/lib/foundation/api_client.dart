@@ -2,8 +2,12 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// The API runs on the shop PC (backend Program.cs).
-const apiBaseUrl = String.fromEnvironment('API_URL', defaultValue: 'http://localhost:5080');
+/// Where the API is. On a shop PC it runs locally (backend Program.cs). On the server the web
+/// app is built with `--dart-define=API_URL=origin`: the same address the app was opened from,
+/// whose nginx forwards /api/ to the API (deploy/nginx.conf).
+const _apiUrl = String.fromEnvironment('API_URL', defaultValue: 'http://localhost:5080');
+final apiBaseUrl = _apiUrl == 'origin' ? Uri.base.origin : _apiUrl;
+const _apiIsLocal = _apiUrl != 'origin';
 
 /// An API error with the server's message and per-field messages.
 class ApiException implements Exception {
@@ -85,7 +89,9 @@ class ApiClient {
       return ApiException('The server is taking too long (e-Sevai may be slow). Try again.');
     }
     if (e.type == DioExceptionType.connectionError || e.type == DioExceptionType.connectionTimeout) {
-      return ApiException('CSCMasterPro server is not running on this PC ($apiBaseUrl).');
+      return ApiException(_apiIsLocal
+          ? 'CSCMasterPro server is not running on this PC ($apiBaseUrl).'
+          : 'Cannot reach the CSCMasterPro server ($apiBaseUrl). Check the internet connection.');
     }
     return ApiException(e.message ?? 'Request failed.', statusCode: status);
   }
