@@ -86,7 +86,10 @@ public class ApplicationTests : IDisposable
         var done = (await apps.GetAsync(a.Id, default)).Value!;
         Assert.Equal(JobStatus.DocumentsReady, done.Status);
         Assert.Equal(done.RequiredSlots, done.RequiredUploaded);
-        Assert.Contains(done.Slots.Single(s => s.DocumentKey == "salary_certificate").Upload!.Warnings, w => w.Contains("PDF stored"));
+        // "Read (OCR)" is off for a salary certificate (only ID cards are read by default): stored, not read.
+        Assert.Empty(done.Slots.Single(s => s.DocumentKey == "salary_certificate").Upload!.Warnings);
+        Assert.False(done.Slots.Single(s => s.DocumentKey == "salary_certificate").Ocr);
+        Assert.True(done.Slots.First(s => s.DocumentKey == "aadhaar").Ocr);
         // Photo is stored without reading: no "could not tell which card" warning.
         Assert.Empty(done.Slots.Single(s => s.DocumentKey == "photo").Upload!.Warnings);
         // Attached files are kept for the retention period, not the 1-day unsaved limit.
@@ -194,6 +197,9 @@ public class UploadCorrectionTests : IDisposable
         var apps = new ApplicationService(db, services, intake, _host.Store, _host.Storage);
         var a = (await apps.CreateAsync(new CreateApplicationRequest("REV-103", new Dictionary<string, string> { ["occupation"] = "salaried" }),
             _host.UserId, default)).Value!;
+        // The admin switched on "Read (OCR)" for the salary certificate.
+        foreach (var row in db.ServiceDocuments.Where(d => d.Key == "salary_certificate")) row.Ocr = true;
+        await db.SaveChangesAsync();
 
         using var bmp = new SKBitmap(200, 120);
         using (var c = new SKCanvas(bmp)) c.Clear(SKColors.White);

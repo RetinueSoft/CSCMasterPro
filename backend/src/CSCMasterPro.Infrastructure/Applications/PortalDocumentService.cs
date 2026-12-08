@@ -21,7 +21,7 @@ public class PortalDocumentService(
     public const int DocumentMaxBytes = 195 * 1024;
     public const int PhotoMaxBytes = 48 * 1024;
 
-    public static bool IsPhoto(string portalText) => portalText.StartsWith("Photo", StringComparison.OrdinalIgnoreCase);
+    public static bool IsPhoto(string portalText) => portalText.Contains("Photo", StringComparison.OrdinalIgnoreCase);   // "Photo", "Applicant Photo"
 
     /// The photo's frame as fractions of the picture (left, top, width, height); 35 : 45 in shape.
     /// Turns: quarter turns clockwise the operator gave the picture before placing the frame.
@@ -136,6 +136,7 @@ public class PortalDocumentService(
                 if (pay.Status == ResultStatus.Success)
                     db.Audit(userId, "portal.payment_page_opened", note: $"application {applicationId}");
                 await db.SaveChangesAsync(ct);
+                if (pay.Status == ResultStatus.Success) await applications.AdvanceAsync(applicationId, JobStatus.WaitingForOperator, ct);
             }
         }
         return plan.Status == ResultStatus.Success

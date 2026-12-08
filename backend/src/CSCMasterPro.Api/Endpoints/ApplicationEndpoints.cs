@@ -12,7 +12,7 @@ public static class ApplicationEndpoints
     public record CanSearchRequest(string? Aadhaar);
     public record CanSelectRequest(int Index);
     /// Quarter turns clockwise, as the operator turned the picture on screen.
-    public record RereadRequest(int QuarterTurns);
+    public record RereadRequest(int QuarterTurns, bool TurnOnly = false);
 
     public static void MapApplicationEndpoints(this IEndpointRouteBuilder app)
     {
@@ -107,7 +107,7 @@ public static class ApplicationEndpoints
         // Read one upload again after the operator turned it upright.
         group.MapPost("/{id:guid}/files/{jobDocumentId:guid}/reread", async (
             Guid id, Guid jobDocumentId, RereadRequest r, ApplicationService s, CancellationToken ct) =>
-            (await s.RereadAsync(id, jobDocumentId, r.QuarterTurns, ct)).ToHttpResult());
+            (await s.RereadAsync(id, jobDocumentId, r.QuarterTurns, ct, r.TurnOnly)).ToHttpResult());
 
         // Show the full Aadhaar of one upload once (reason required, audited).
         group.MapPost("/{id:guid}/files/{jobDocumentId:guid}/aadhaar/reveal", async (

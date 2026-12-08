@@ -63,6 +63,10 @@ public class ServiceFormService(ApplicationService applications, PortalRobotServ
     public async Task<OperationResult<PortalFormDto>> SubmitAsync(Guid applicationId, CancellationToken ct)
     {
         var (map, error) = await MapAsync(applicationId, ct);
-        return map is null ? OperationResult<PortalFormDto>.Invalid(error!) : await robot.SubmitServiceFormAsync(map, ct);
+        if (map is null) return OperationResult<PortalFormDto>.Invalid(error!);
+        var result = await robot.SubmitServiceFormAsync(map, ct);
+        if (result.Status == ResultStatus.Success && result.Value!.Stage == "done")
+            await applications.AdvanceAsync(applicationId, CSCMasterPro.Domain.Entities.JobStatus.Filling, ct);
+        return result;
     }
 }

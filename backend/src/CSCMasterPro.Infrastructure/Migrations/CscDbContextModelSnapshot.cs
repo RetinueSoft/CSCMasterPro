@@ -633,6 +633,9 @@ namespace CSCMasterPro.Infrastructure.Migrations
                         .HasMaxLength(300)
                         .HasColumnType("character varying(300)");
 
+                    b.Property<bool>("Ocr")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("Optional")
                         .HasColumnType("boolean");
 

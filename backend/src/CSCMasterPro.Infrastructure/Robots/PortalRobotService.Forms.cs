@@ -248,8 +248,9 @@ public sealed partial class PortalRobotService
         foreach (var f in map)
         {
             ct.ThrowIfCancellationRequested();
+            if (f.Kind == FormFieldKind.Button) continue;   // pressed by the robot, not shown
             // The portal no longer has it (e.g. occupation); fields shown after an answer may come later.
-            if (f.ShownWhen is null && f.Kind != FormFieldKind.Radio && !await OnPageAsync(page, f)) continue;
+            if (f.ShownWhen is null && !f.Later && f.Kind != FormFieldKind.Radio && !await OnPageAsync(page, f)) continue;
             if (f.ReadOnly)
             {
                 fields.Add(new(f.Name, f.Label, "text", await ShownValueAsync(page, f.Selector), null, false, true));
@@ -314,6 +315,9 @@ public sealed partial class PortalRobotService
                 (await RadioOptionsAsync(page, radio.Selector)).Select(o => new FormOptionDto(o.Value, o.Text)).ToList(), radio.Required, ShownWhen: radio.ShownWhen));
         foreach (var other in map.Where(x => x.Kind == FormFieldKind.Select && !x.ReadOnly))
         {
+            // Family members share one set of boxes on the portal: what it shows now is the changed
+            // member's, so the others' choices are not read back from it.
+            if (other.Name != f.Name && map.Count(x => x.Selector == other.Selector) > 1) continue;
             var select = page.Locator(other.Selector).First;
             if (!await select.IsVisibleAsync()) continue;
             var later = map.ToList().IndexOf(other) > index;   // may still be loading
@@ -363,9 +367,26 @@ public sealed partial class PortalRobotService
         foreach (var f in map.Where(x => !x.ReadOnly))
         {
             ct.ThrowIfCancellationRequested();
+            if (f.Kind == FormFieldKind.Button)
+            {
+                // e.g. "Add" after a family member: pressed once that member has a name.
+                if (string.IsNullOrWhiteSpace(values.GetValueOrDefault(f.PressWhen ?? ""))) continue;
+                await page.Locator(f.Selector).First.ClickAsync();
+                await SettleListsAsync(page);
+                var refused = (await PortalMessagesAsync(page)).Concat(await RedTextsAsync(page)).Distinct().Where(IsErrorText).ToList();
+                if (refused.Count > 0) problems.Add($"{f.PressWhen}: {string.Join(" ", refused)}");
+                logger.LogInformation("Form button {Field}: pressed", f.Name);
+                continue;
+            }
             var value = values.GetValueOrDefault(f.Name)?.Trim() ?? "";
             if (value.Length == 0 && f.Kind != FormFieldKind.Check) continue;
-            if (f.ShownWhen is null && !await OnPageAsync(page, f)) continue;
+            if (f.Later)
+            {
+                // Shown by the field set before it (a tick box): give it a moment.
+                try { await page.Locator(f.Selector).First.WaitForAsync(new() { State = WaitForSelectorState.Visible, Timeout = 3000 }); }
+                catch (TimeoutException) { problems.Add(f.Label); continue; }
+            }
+            else if (f.ShownWhen is null && !await OnPageAsync(page, f)) continue;
             if (f.ShownWhen is { } rule && values.GetValueOrDefault(rule.Split('=')[0]) is { } answer && !await ShownForAsync(page, map, rule, answer)) continue;
             var ok = f.Kind switch
             {
@@ -376,7 +397,7 @@ public sealed partial class PortalRobotService
                 FormFieldKind.Radio => await ClickRadioAsync(page, f.Selector, value),
                 _ => await PickValueAsync(page, f.Selector, value),
             };
-            if (ok && f.Kind == FormFieldKind.Radio) await SettleListsAsync(page);   // may show more fields
+            if (ok && f.Kind is FormFieldKind.Radio or FormFieldKind.Check) await SettleListsAsync(page);   // may show more fields
             if (!ok && f.Kind != FormFieldKind.Check) problems.Add(f.Label);
             logger.LogInformation("Form field {Field}: {Result}", f.Name, ok ? "filled" : "NOT filled");
         }
@@ -591,9 +612,33 @@ public sealed partial class PortalRobotService
 
     private static string? GuessText(FormField f, IReadOnlyDictionary<string, string> profile)
     {
-        if (f.Kind == FormFieldKind.Check) return "true";   // permanent address same as current
+        if (f.Kind == FormFieldKind.Check) return f.Default;
+        if (f.Guess == FormGuess.Age) return AgeFrom(profile.GetValueOrDefault(CanonicalKeys.Dob)) ?? f.Default;
+        if (f.RationMember > 0) return RationMemberName(profile, f.RationMember) ?? f.Default;
         var value = f.Keys.Select(k => profile.GetValueOrDefault(k)).FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))?.Trim();
-        return value is null ? null : f.Kind == FormFieldKind.Digits ? new string(value.Where(char.IsDigit).ToArray()) : value;
+        return value is null ? f.Default : f.Kind == FormFieldKind.Digits ? new string(value.Where(char.IsDigit).ToArray()) : value;
+    }
+
+    /// Age in years today from a date of birth (yyyy-MM-dd or dd/MM/yyyy).
+    internal static string? AgeFrom(string? dob)
+    {
+        if (!DateTime.TryParseExact(dob?.Trim(), ["yyyy-MM-dd", "dd/MM/yyyy", "dd-MM-yyyy"],
+                System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d)) return null;
+        var today = DateTime.Today;
+        var age = today.Year - d.Year - (d.Date > today.AddYears(d.Year - today.Year) ? 1 : 0);
+        return age >= 0 ? age.ToString() : null;
+    }
+
+    /// The n-th family member printed on the ration card, leaving out the applicant (matched by Tamil name).
+    internal static string? RationMemberName(IReadOnlyDictionary<string, string> profile, int n)
+    {
+        static string Plain(string t) => new(t.Where(char.IsLetter).ToArray());
+        var me = Plain(profile.GetValueOrDefault(CanonicalKeys.NameTa) ?? "");
+        var others = CanonicalKeys.RationMembers.Select(k => profile.GetValueOrDefault(k)?.Trim())
+            .Where(m => !string.IsNullOrWhiteSpace(m))
+            .Where(m => me.Length == 0 || Plain(m!) is var x && x != me && !(x.Length > 3 && (me.Contains(x) || x.Contains(me))))
+            .ToList();
+        return n <= others.Count ? others[n - 1] : null;
     }
 
     private static string? GuessOption(FormField f, List<(string Value, string Text)> options, IReadOnlyDictionary<string, string> profile)
@@ -601,6 +646,7 @@ public sealed partial class PortalRobotService
         if (options.Count == 0) return null;
         var values = f.Keys.Select(k => profile.GetValueOrDefault(k)).Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v!.Trim()).ToList();
         var gender = profile.GetValueOrDefault(CanonicalKeys.Gender) ?? "";
+        if (f.Default is not null && f.Guess == FormGuess.None) return Option(options, f.Default);
         return f.Guess switch
         {
             FormGuess.Gender => values.Count > 0 ? GenderOption(options, values[0]) : null,

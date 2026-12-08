@@ -47,7 +47,7 @@ public class ServiceContentService(CscDbContext db)
             questions.Select(q => new ServiceQuestion(q.Key, q.Text,
                 q.Options.OrderBy(o => o.SortOrder).Select(o => new AnswerOption(o.Value, o.Label)).ToList())).ToList(),
             documents.Select(d => new DocumentRequirement(d.Key, d.Name, d.Note, d.Optional, d.WhenQuestionKey,
-                d.WhenQuestionKey is null ? null : d.WhenAnswers, d.Whose, d.FrontAndBack, d.Stage)).ToList());
+                d.WhenQuestionKey is null ? null : d.WhenAnswers, d.Whose, d.FrontAndBack, d.Stage, d.Ocr)).ToList());
     }
 
     public async Task<OperationResult<ServiceDefinition>> GetDefinitionAsync(string key, CancellationToken ct)
@@ -159,7 +159,7 @@ public class ServiceContentService(CscDbContext db)
             db.ServiceDocuments.Add(new ServiceDocumentRow
             {
                 Id = Guid.NewGuid(), ServiceKey = serviceKey, Key = d.Key, Name = d.Name, Note = d.Note, Whose = d.Whose,
-                Optional = d.Optional, FrontAndBack = d.FrontAndBack, Stage = d.Stage, WhenQuestionKey = d.WhenQuestion, WhenAnswers = (d.WhenAnswers ?? []).ToList(), SortOrder = i,
+                Optional = d.Optional, FrontAndBack = d.FrontAndBack, Stage = d.Stage, Ocr = d.Reads, WhenQuestionKey = d.WhenQuestion, WhenAnswers = (d.WhenAnswers ?? []).ToList(), SortOrder = i,
             });
         }
     }

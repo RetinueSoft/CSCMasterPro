@@ -386,10 +386,12 @@ class UploadedDocument {
 /// One upload slot: a document, or one side (Front / Back) of a two-sided one.
 class UploadSlot {
   UploadSlot(this.documentKey, this.side, this.name, this.note, this.whose, this.whoseLabel, this.optional, this.upload,
-      [this.stage = 'start']);
+      [this.stage = 'start', this.ocr = true]);
   factory UploadSlot.fromJson(Map<String, dynamic> j) => UploadSlot(j['documentKey'], j['side'], j['name'], j['note'],
       j['whose'], j['whoseLabel'], j['optional'], j['upload'] == null ? null : UploadedDocument.fromJson(j['upload']),
-      j['stage'] ?? 'start');
+      j['stage'] ?? 'start', j['ocr'] ?? true);
+  /// Read (OCR) when uploaded; off: a picture only (nothing to check but the picture).
+  final bool ocr;
   final String stage; // start / before_payment
   final String documentKey;
   final String side; // Single / Front / Back

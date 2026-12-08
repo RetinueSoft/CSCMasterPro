@@ -223,39 +223,127 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
         ),
       ),
       const SizedBox(height: 16),
-      Text('1. Documents', style: theme.textTheme.titleMedium),
-      const SizedBox(height: 4),
-      // Only the documents needed now. "Before payment" ones (e.g. the signed self
-      // declaration) are asked for at the payment step, not here.
-      ..._byPerson(theme, a.slots.where((s) => s.stage == 'start').toList(), labels),
-      const SizedBox(height: 20),
-      Text('2. Log in to e-Sevai', style: theme.textTheme.titleMedium),
-      const SizedBox(height: 8),
-      // Last step: once the documents are in, log in to the portal to fill the form.
-      _EsevaiLoginCard(
-        documentsReady: ready,
-        serviceKey: a.serviceKey,
-        serviceCode: a.serviceCode,
-        onServiceOpen: () => setState(() => _serviceOpen = true),
-      ),
-      if (_serviceOpen || a.canNumber != null) ...[
-        const SizedBox(height: 20),
-        Text('3. Citizen account (CAN)', style: theme.textTheme.titleMedium),
-        const SizedBox(height: 8),
-        _CanCard(application: a, onChanged: _load),
-        if (a.hasPortalForm && a.canNumber != null) ...[
-          const SizedBox(height: 20),
-          Text('4. Application form (${a.serviceCode})', style: theme.textTheme.titleMedium),
-          const SizedBox(height: 8),
-          _ServiceFormCard(application: a, onChanged: _load),
-          const SizedBox(height: 20),
-          Text('5. Documents on e-Sevai', style: theme.textTheme.titleMedium),
-          const SizedBox(height: 8),
-          _PortalDocumentsCard(application: a, onUpload: _upload),
-        ],
-      ],
+      // Each step folds up once done; the step being worked on is open (any step opens with a click).
+      ...() {
+        final steps = _steps(a, ready, labels, theme);
+        return [for (final step in steps) _stepSection(theme, step, steps: steps)];
+      }(),
       const SizedBox(height: 40),
     ]);
+  }
+
+  /// Logged in to e-Sevai now (reported by the login card).
+  bool _loggedIn = false;
+  /// After a login the e-Sevai steps are walked again one by one (the robot's new window knows
+  /// nothing yet): steps from 3 count as done only once passed in this session, even when they
+  /// were done before (the CAN is kept, but it is picked again on e-Sevai).
+  int _sessionStep = 3;
+
+  /// A step's card reports a change: reload, and when that step is now done, go on to the next.
+  Future<void> _afterStep(int n) async {
+    await _load();
+    final a = _app;
+    if (a == null || !mounted) return;
+    final done = switch (n) { 3 => a.canNumber != null, 4 => _formDone.contains(a.status), _ => false };
+    if (done && _sessionStep <= n) setState(() => _sessionStep = n + 1);
+  }
+  /// Steps the operator opened or closed by hand (by number); reset when the current step changes.
+  final Map<int, bool> _opened = {};
+  int? _lastCurrent;
+
+  static const _formDone = {'Filling', 'WaitingForOperator', 'Submitted', 'Delivered', 'Billed'};
+  static const _paymentDone = {'WaitingForOperator', 'Submitted', 'Delivered', 'Billed'};
+
+  /// e-Sevai steps (3 and later): done only when passed in this login session.
+  _Step _portalStep(int n, String title, bool doneBefore, Widget body) =>
+      _Step(n, title, doneBefore && n < _sessionStep, body, doneBefore: doneBefore);
+
+  List<_Step> _steps(Application a, bool ready, Map<String, String> labels, ThemeData theme) => [
+        _Step(1, 'Documents', ready, Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          // Only the documents needed now. "Before payment" ones (e.g. the signed self
+          // declaration) are asked for at the payment step, not here.
+          ..._byPerson(theme, a.slots.where((s) => s.stage == 'start').toList(), labels),
+        ])),
+        _Step(2, 'Log in to e-Sevai', _loggedIn,
+            _EsevaiLoginCard(
+              documentsReady: ready,
+              serviceKey: a.serviceKey,
+              serviceCode: a.serviceCode,
+              onServiceOpen: () => setState(() => _serviceOpen = true),
+              onLoggedIn: (v) {
+                if (!mounted || v == _loggedIn) return;
+                setState(() {
+                  if (v) _sessionStep = 3;   // a new login: walk the e-Sevai steps again from the CAN
+                  _loggedIn = v;
+                });
+              },
+            )),
+        if (_serviceOpen || a.canNumber != null) ...[
+          _portalStep(3, 'Citizen account (CAN)', a.canNumber != null, _CanCard(application: a, onChanged: () => _afterStep(3))),
+          if (a.hasPortalForm && a.canNumber != null) ...[
+            _portalStep(4, 'Application form (${a.serviceCode})', _formDone.contains(a.status),
+                _ServiceFormCard(application: a, onChanged: () => _afterStep(4))),
+            _portalStep(5, 'Documents on e-Sevai', _paymentDone.contains(a.status), _PortalDocumentsCard(application: a, onUpload: _upload)),
+          ],
+        ],
+      ];
+
+  Widget _stepSection(ThemeData theme, _Step step, {required List<_Step> steps}) {
+    final current = steps.where((x) => !x.done).firstOrNull?.number;
+    if (current != _lastCurrent) {
+      _lastCurrent = current;
+      _opened.clear();   // a new step to work on: it opens, the others fold
+    }
+    final open = _opened[step.number] ?? step.number == current;
+    final isCurrent = step.number == current;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => setState(() => _opened[step.number] = !open),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+            child: Row(children: [
+              CircleAvatar(
+                radius: 13,
+                backgroundColor: step.done
+                    ? Colors.green
+                    : isCurrent
+                        ? theme.colorScheme.primary
+                        : theme.colorScheme.surfaceContainerHighest,
+                child: step.done
+                    ? const Icon(Icons.check, size: 16, color: Colors.white)
+                    : Text('${step.number}',
+                        style: TextStyle(fontSize: 12, color: isCurrent ? theme.colorScheme.onPrimary : theme.colorScheme.onSurfaceVariant)),
+              ),
+              const SizedBox(width: 10),
+              Expanded(child: Text(step.title, style: theme.textTheme.titleMedium)),
+              if (step.done)
+                Text('Done', style: theme.textTheme.labelMedium?.copyWith(color: Colors.green.shade700))
+              else if (isCurrent && step.doneBefore) ...[
+                // Done in an earlier session: the operator checks it and goes on (nothing is skipped by itself).
+                Text('Done before', style: theme.textTheme.labelMedium?.copyWith(color: Colors.green.shade700)),
+                const SizedBox(width: 8),
+                TextButton(
+                  onPressed: () => setState(() => _sessionStep = step.number + 1),
+                  child: const Text('Next step'),
+                ),
+              ] else if (isCurrent)
+                Text('Now', style: theme.textTheme.labelMedium?.copyWith(color: theme.colorScheme.primary)),
+              const SizedBox(width: 4),
+              Icon(open ? Icons.expand_less : Icons.expand_more),
+            ]),
+          ),
+        ),
+        // Kept alive when folded (e.g. the login card keeps watching the robot).
+        Visibility(
+          visible: open,
+          maintainState: true,
+          child: Padding(padding: const EdgeInsets.only(top: 4), child: step.body),
+        ),
+      ]),
+    );
   }
 
   /// Slots grouped by whose document it is, in the order they first appear.
@@ -347,9 +435,27 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
 /// types the saved user ID and password. The CAPTCHA picture is shown here; the operator
 /// types it here and the robot presses Login. Fallbacks: see the hidden screen, or open
 /// a visible browser window.
+/// One step of the application: its number, title, whether it is done, and its content.
+class _Step {
+  const _Step(this.number, this.title, this.done, this.body, {this.doneBefore = false});
+  final int number;
+  final String title;
+  final bool done;
+  final Widget body;
+  /// Done in an earlier session (shown as such; the step is still walked through again).
+  final bool doneBefore;
+}
+
 class _EsevaiLoginCard extends ConsumerStatefulWidget {
   const _EsevaiLoginCard(
-      {required this.documentsReady, required this.serviceKey, required this.serviceCode, required this.onServiceOpen});
+      {required this.documentsReady,
+      required this.serviceKey,
+      required this.serviceCode,
+      required this.onServiceOpen,
+      this.onLoggedIn});
+
+  /// Told whether the robot is logged in to e-Sevai (the step is done then).
+  final ValueChanged<bool>? onLoggedIn;
   final String serviceKey;
   final String serviceCode;
 
@@ -376,7 +482,6 @@ class _EsevaiLoginCardState extends ConsumerState<_EsevaiLoginCard> {
   void initState() {
     super.initState();
     _run(() => ref.read(portalRepositoryProvider).session(_portal), quiet: true);
-    _loadMode();
   }
 
   @override
@@ -399,6 +504,7 @@ class _EsevaiLoginCardState extends ConsumerState<_EsevaiLoginCard> {
         _captchaFocus.requestFocus();
       }
       if (mounted) setState(() => _status = s);
+      widget.onLoggedIn?.call(s.state == 'LoggedIn');
       if (s.openServiceCode == widget.serviceCode) widget.onServiceOpen();
       // Logged in: open this application's service form on e-Sevai (once).
       if (s.state == 'LoggedIn' && s.openServiceCode != widget.serviceCode && !_openTried) {
@@ -415,25 +521,26 @@ class _EsevaiLoginCardState extends ConsumerState<_EsevaiLoginCard> {
   }
 
   bool _openTried = false;
-  bool? _hidden;
-
-  Future<void> _loadMode() async {
-    try {
-      final h = await ref.read(portalRepositoryProvider).robotHidden();
-      if (mounted) setState(() => _hidden = h);
-    } catch (_) {}
-  }
-
-  Future<void> _setMode(bool showWindow) async {
-    try {
-      final h = await ref.read(portalRepositoryProvider).setRobotHidden(!showWindow);
-      if (!mounted) return;
-      setState(() => _hidden = h);
-      final open = (_status?.state ?? 'NotStarted') != 'NotStarted' && _status?.state != 'Closed';
-      showMessage(context, open ? 'Saved. It applies from the next Log in to e-Sevai.' : 'Saved.');
-    } catch (e) {
-      if (mounted) showMessage(context, '$e', error: true);
-    }
+  /// Closes the robot's e-Sevai window and starts again from the login (step 2): new CAPTCHA,
+  /// then this application's service opens again.
+  Future<void> _logInAgain() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Log in to e-Sevai again?'),
+        content: const Text('The e-Sevai window the robot is using is closed, with anything not yet submitted on it. '
+            'Then the robot logs in again: you type a new CAPTCHA.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Log in again')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    _openTried = false;
+    _captchaShown = null;
+    _captcha = null;
+    await _run(() => ref.read(portalRepositoryProvider).login(_portal, fresh: true));
   }
 
   void _openAgain() {
@@ -514,9 +621,17 @@ class _EsevaiLoginCardState extends ConsumerState<_EsevaiLoginCard> {
             if (_working) const Padding(padding: EdgeInsets.all(8), child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))),
             if (state == 'LoggedIn' && s?.openServiceCode != widget.serviceCode && !_working)
               OutlinedButton(onPressed: _openAgain, child: Text('Open ${widget.serviceCode}')),
-            if (!waiting && state != 'LoggedIn' && !_working)
+            // The robot's window is open: only "Log in again" (closes it and starts over from the login).
+            if (browserOpen && !_working)
+              OutlinedButton.icon(
+                onPressed: _logInAgain,
+                icon: const Icon(Icons.restart_alt),
+                label: const Text('Log in again'),
+              ),
+            if (!browserOpen && !waiting && state != 'LoggedIn' && !_working)
               FilledButton.icon(
-                onPressed: !widget.documentsReady ? null : () => _run(() => ref.read(portalRepositoryProvider).login(_portal)),
+                // The first login waits for the start documents; trying again (browser closed, login failed) never does.
+                onPressed: state == 'NotStarted' && !widget.documentsReady ? null : () => _run(() => ref.read(portalRepositoryProvider).login(_portal)),
                 icon: const Icon(Icons.login),
                 label: Text(state == 'NotStarted' ? 'Log in to e-Sevai' : 'Try again'),
               ),
@@ -564,17 +679,6 @@ class _EsevaiLoginCardState extends ConsumerState<_EsevaiLoginCard> {
               FilledButton(onPressed: _working ? null : _submit, child: const Text('Login')),
             ]),
           ],
-          if (_hidden != null)
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              value: !_hidden!,
-              onChanged: _setMode,
-              title: const Text('Show the e-Sevai browser window (testing)'),
-              subtitle: Text(_hidden!
-                  ? 'Off: e-Sevai runs hidden; you only see the CAPTCHA here.'
-                  : 'On: the robot works in a visible Edge window on this PC. Applies from the next login.'),
-            ),
         ]),
       ),
     );
@@ -1094,9 +1198,9 @@ class _PortalDocumentsCardState extends ConsumerState<_PortalDocumentsCard> {
       child: Column(children: [
         Image.memory(bytes, width: 140, height: 100, fit: BoxFit.contain),
         Text('${(bytes.length / 1024).round()} KB - click to enlarge', style: const TextStyle(fontSize: 11)),
-        if (r.slot != null && !r.portalText.toLowerCase().startsWith('photo'))
+        if (r.slot != null && !r.portalText.toLowerCase().contains('photo'))
           TextButton(onPressed: _working ? null : () => _uploadMissing(r), child: const Text('Upload again', style: TextStyle(fontSize: 12))),
-        if (r.portalText.toLowerCase().startsWith('photo'))
+        if (r.portalText.toLowerCase().contains('photo'))
           TextButton.icon(
             onPressed: _working ? null : () => _cropPhoto(r),
             icon: const Icon(Icons.crop, size: 16),
@@ -1297,10 +1401,8 @@ class _CheckDialogState extends ConsumerState<_CheckDialog> {
   String? _shownAadhaar;
 
   bool get _isAadhaar => widget.slot.documentKey.toLowerCase().contains('aadhaar');
-  bool get _pictureOnly {
-    final k = widget.slot.documentKey.toLowerCase();
-    return k.contains('photo') || k.contains('signature');
-  }
+  /// Not read (the service's "Read (OCR)" is off, or a photo / signature): only the picture is checked.
+  bool get _pictureOnly => !widget.slot.ocr;
 
   bool get _isRation => widget.slot.documentKey.toLowerCase().contains('ration');
 
@@ -1340,9 +1442,9 @@ class _CheckDialogState extends ConsumerState<_CheckDialog> {
   Future<void> _save() async {
     setState(() => (_saving = true, _errors = {}));
     try {
-      // A photo or signature is not read: a turn is simply kept with Save.
-      if (_turns != 0 && widget.image != null && _pictureOnly) {
-        await ref.read(applicationRepositoryProvider).reread(widget.applicationId, widget.slot.upload!.id, _turns);
+      // A turn is kept with Save for every document (no reading: the details stay as typed).
+      if (_turns != 0 && widget.image != null) {
+        await ref.read(applicationRepositoryProvider).reread(widget.applicationId, widget.slot.upload!.id, _turns, turnOnly: true);
       }
       final typed = _fullAadhaar.text.replaceAll(' ', '');
       final app = await ref.read(applicationRepositoryProvider).correctFields(

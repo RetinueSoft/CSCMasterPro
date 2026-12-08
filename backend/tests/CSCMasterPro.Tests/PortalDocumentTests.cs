@@ -31,6 +31,14 @@ public class PortalDocumentTests
     }
 
     [Fact]
+    public void A_photo_is_known_by_its_e_sevai_name()
+    {
+        Assert.True(PortalDocumentService.IsPhoto("Photo"));
+        Assert.True(PortalDocumentService.IsPhoto("Applicant Photo"));
+        Assert.False(PortalDocumentService.IsPhoto("Any Address Proof"));
+    }
+
+    [Fact]
     public void A_photo_turned_by_the_operator_is_cropped_after_the_turn()
     {
         Assert.Equal(1, PortalDocumentService.ParseCrop("0.1,0.1,0.5,0.5,1")!.Turns);

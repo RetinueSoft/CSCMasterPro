@@ -183,8 +183,8 @@ class ApplicationRepository {
           (data) => Application.fromJson(data));
 
   /// Read one upload again, turned as shown (quarter turns clockwise); stored upright.
-  Future<Application> reread(String id, String uploadId, int quarterTurns) => _api.call(
-      (d) => d.post('/api/applications/$id/files/$uploadId/reread', data: {'quarterTurns': quarterTurns}),
+  Future<Application> reread(String id, String uploadId, int quarterTurns, {bool turnOnly = false}) => _api.call(
+      (d) => d.post('/api/applications/$id/files/$uploadId/reread', data: {'quarterTurns': quarterTurns, 'turnOnly': turnOnly}),
       (data) => Application.fromJson(data));
 
   /// Shows the full Aadhaar of one upload once (reason required; logged).
@@ -293,8 +293,9 @@ class PortalRepository {
   final ApiClient _api;
 
   /// Opens the portal login in a browser window on the shop PC; the operator types the CAPTCHA.
-  Future<RobotStatus> login(String portalKey) =>
-      _api.call((d) => d.post('/api/portals/$portalKey/login'), (data) => RobotStatus.fromJson(data));
+  /// [fresh]: close the robot's e-Sevai window and log in again in a new one.
+  Future<RobotStatus> login(String portalKey, {bool fresh = false}) => _api.call(
+      (d) => d.post('/api/portals/$portalKey/login', queryParameters: {if (fresh) 'fresh': true}), (data) => RobotStatus.fromJson(data));
 
   Future<RobotStatus> session(String portalKey) =>
       _api.call((d) => d.get('/api/portals/$portalKey/session'), (data) => RobotStatus.fromJson(data));

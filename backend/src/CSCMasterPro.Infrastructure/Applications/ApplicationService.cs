@@ -86,7 +86,7 @@ public class ApplicationService(
         var slot = (await SlotsAsync(job, ct)).FirstOrDefault(s => s.DocumentKey == documentKey && s.Side == side);
         if (slot is null) return OperationResult<ApplicationDto>.Invalid("This document is not needed for this application.");
 
-        var scan = IsPictureOnly(documentKey)
+        var scan = !slot.Ocr
             ? await intake.StoreAsync(content, fileName, contentType, userId, null, ct)
             : DocumentIntakeService.IsPdf(fileName, contentType)
                 ? await intake.StoreAsync(content, fileName, contentType, userId, "PDF stored; it is not read automatically. Type its details if needed.", ct)
@@ -155,7 +155,7 @@ public class ApplicationService(
         var title = side == DocumentSide.Single ? slot.Name : $"{slot.Name} - {side}";
         var read = await agent.PickAndReadAsync(new AgentPickRequest(
             ApplicationFolder.FolderName(job), ApplicationFolder.BaseName(documentKey, side), ExpectedCard(documentKey),
-            !IsPictureOnly(documentKey), title), ct);
+            slot.Ocr, title), ct);
         if (read.Cancelled) return await GetAsync(id, ct);   // the operator closed the dialog
         if (read.Error is { } error || read.Path is null) return OperationResult<ApplicationDto>.Invalid(read.Error ?? "The agent did not save the file.");
 
@@ -197,7 +197,7 @@ public class ApplicationService(
         if (doc is null || stored is null) return OperationResult.NotFound("Upload not found.");
         if (stored.LocalPath is null) return OperationResult.Invalid("This file is kept on the server; use View.");
         if (agent is null || !agent.Status.Online) return OperationResult.Invalid(AgentOffline);
-        var read = !IsPictureOnly(doc.DocumentKey) && !DocumentIntakeService.IsPdf(stored.LocalPath, stored.ContentType);
+        var read = await ReadsAsync(id, doc.DocumentKey, ct) && !DocumentIntakeService.IsPdf(stored.LocalPath, stored.ContentType);
         await agent.ViewAsync(new AgentViewRequest(id, jobDocumentId, stored.LocalPath, stored.OriginalFileName, ExpectedCard(doc.DocumentKey), read), ct);
         return OperationResult.Success();
     }
@@ -306,15 +306,15 @@ public class ApplicationService(
 
     /// Read one upload again, turned as the operator shows it (quarter turns clockwise).
     /// The picture is stored turned; details the operator typed are kept.
-    public async Task<OperationResult<ApplicationDto>> RereadAsync(Guid id, Guid jobDocumentId, int quarterTurns, CancellationToken ct)
+    public async Task<OperationResult<ApplicationDto>> RereadAsync(Guid id, Guid jobDocumentId, int quarterTurns, CancellationToken ct, bool turnOnly = false)
     {
         var doc = await db.JobDocuments.FirstOrDefaultAsync(d => d.Id == jobDocumentId && d.JobId == id, ct);
         if (doc is null) return OperationResult<ApplicationDto>.NotFound("Upload not found.");
         if (await db.CustomerDocuments.AnyAsync(c => c.Id == doc.CustomerDocumentId && c.LocalPath != null && c.StoredFileName == "", ct))
             return OperationResult<ApplicationDto>.Invalid("This image is on the shop PC: open it there, turn it and press Read again in the agent window.");
-        if (IsPictureOnly(doc.DocumentKey))
+        if (turnOnly || !await ReadsAsync(id, doc.DocumentKey, ct))
         {
-            // A photo or signature is only turned and stored that way (nothing to read).
+            // A photo or signature (or Save after a turn: the details stay as the operator has them) is only turned and stored that way (nothing to read).
             var turnedOk = await intake.TurnAsync(doc.CustomerDocumentId, quarterTurns, ct);
             if (turnedOk.Status != ResultStatus.Success) return OperationResult<ApplicationDto>.Invalid(turnedOk.Error ?? "Could not turn the picture.");
             var photoJob = await db.Jobs.FirstAsync(j => j.Id == id, ct);
@@ -494,6 +494,18 @@ public class ApplicationService(
             ? JsonSerializer.Deserialize<Dictionary<string, string>>(json, Json)
             : null;
 
+    /// Moves the application on after a step on the portal (never back): the form submitted on
+    /// e-Sevai = Filling (documents and payment to come); payment page opened = WaitingForOperator.
+    public async Task AdvanceAsync(Guid id, JobStatus to, CancellationToken ct)
+    {
+        var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == id, ct);
+        if (job is null || job.Status >= to || job.Status == JobStatus.Cancelled) return;
+        db.JobStatusChanges.Add(new JobStatusChange { Id = Guid.NewGuid(), JobId = job.Id, From = job.Status, To = to, At = DateTimeOffset.UtcNow });
+        job.Status = to;
+        job.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+    }
+
     public async Task<OperationResult> SaveCanAsync(Guid id, string? canNumber, CancellationToken ct)
     {
         var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == id, ct);
@@ -534,7 +546,7 @@ public class ApplicationService(
                         JsonSerializer.Deserialize<List<ExtractedField>>(up.FieldsJson, Json) ?? [],
                         JsonSerializer.Deserialize<List<string>>(up.WarningsJson, Json) ?? [], up.UploadedAt, up.OcrText,
                         file.DocumentNumberEncrypted is not null, file.LocalPath is not null && file.StoredFileName.Length == 0),
-                    d.Stage));
+                    d.Stage, d.Reads && !IsPictureOnly(d.Key)));
             }
         }
         return slots;
@@ -580,6 +592,13 @@ public class ApplicationService(
         : documentKey.Contains("pan", StringComparison.OrdinalIgnoreCase) ? DocumentType.PanCard
         : documentKey.Contains("voter", StringComparison.OrdinalIgnoreCase) || documentKey.Contains("epic", StringComparison.OrdinalIgnoreCase) ? DocumentType.VoterId
         : null;
+
+    /// Is this application's document read (its service's "Read (OCR)" setting)?
+    private async Task<bool> ReadsAsync(Guid jobId, string documentKey, CancellationToken ct)
+    {
+        var job = await db.Jobs.Include(j => j.Documents).FirstOrDefaultAsync(j => j.Id == jobId, ct);
+        return job is not null && (await SlotsAsync(job, ct)).FirstOrDefault(s => s.DocumentKey == documentKey) is { Ocr: true };
+    }
 
     /// Photos and signatures are pictures, not text to read.
     private static bool IsPictureOnly(string documentKey) =>

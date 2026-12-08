@@ -86,7 +86,8 @@ public sealed partial class PortalRobotService(IServiceScopeFactory scopes, Port
     public byte[]? CaptchaImage(string portalKey) => _status.PortalKey == portalKey ? _captcha : null;
 
     /// Starts the login for a portal with the saved login (password read is audited).
-    public async Task<OperationResult<RobotStatus>> StartLoginAsync(string portalKey, Guid userId, CancellationToken ct)
+    /// fresh: the operator pressed "Log in again": the robot's window is closed first and a new one opened.
+    public async Task<OperationResult<RobotStatus>> StartLoginAsync(string portalKey, Guid userId, CancellationToken ct, bool fresh = false)
     {
         if (!PortalCatalog.LoginMaps.TryGetValue(portalKey, out var map))
             return OperationResult<RobotStatus>.NotFound("The robot cannot log in to this portal yet.");
@@ -98,16 +99,23 @@ public sealed partial class PortalRobotService(IServiceScopeFactory scopes, Port
         if (creds.Status != ResultStatus.Success)
             return OperationResult<RobotStatus>.NotFound(creds.Error!);
 
-        return OperationResult<RobotStatus>.Success(await RunLoginAsync(portalKey, map, creds.Value!, ct));
+        return OperationResult<RobotStatus>.Success(await RunLoginAsync(portalKey, map, creds.Value!, ct, fresh));
     }
 
     /// Opens the login page, types user ID and password, and gets the CAPTCHA picture.
     /// Public for tests against a local page.
-    public async Task<RobotStatus> RunLoginAsync(string portalKey, PortalCatalog.LoginMap map, PortalCredentials creds, CancellationToken ct)
+    public async Task<RobotStatus> RunLoginAsync(string portalKey, PortalCatalog.LoginMap map, PortalCredentials creds, CancellationToken ct, bool fresh = false)
     {
         await _gate.WaitAsync(ct);
         try
         {
+            if (fresh)
+            {
+                logger.LogInformation("Log in again: closing the robot's browser window");
+                await CloseContextAsync();
+                _mainPage = null;
+                _captcha = null;
+            }
             _map = map;
             _creds = creds;
             Set(portalKey, RobotState.Opening, "Opening the login page…");

@@ -34,10 +34,25 @@ public record DocumentRequirement(
     IReadOnlyList<string>? WhenAnswers = null,
     string Whose = DocumentOwners.Applicant,
     bool FrontAndBack = false,   // both sides needed: two upload slots
-    string Stage = DocumentStages.Start)
+    string Stage = DocumentStages.Start,
+    bool? Ocr = null)   // read (QR / OCR) when uploaded; null = DocumentReading's default for the key
 {
     public string WhoseLabel => DocumentOwners.Label(Whose);
+    /// Is the upload read (OCR) or only kept as a picture? Set in the service's document settings.
+    public bool Reads => Ocr ?? DocumentReading.ByDefault(Key);
     public string StageLabel => DocumentStages.Label(Stage);
+}
+
+/// Which documents are read (Aadhaar QR / OCR) when uploaded. The service's document settings
+/// decide ("Read (OCR)"); until set there, only the ID cards the app knows how to read are.
+public static class DocumentReading
+{
+    public static bool ByDefault(string documentKey)
+    {
+        var k = documentKey.ToLowerInvariant();
+        return k.Contains("aadhaar") || k.Contains("ration") || k.Contains("voter") || k.Contains("epic")
+               || k == "pan" || k.StartsWith("pan_") || k.EndsWith("_pan") || k.Contains("pan_card");
+    }
 }
 
 /// When a document is uploaded in the application.
@@ -149,7 +164,8 @@ public record FieldCorrection(string Key, string Value);
 /// One upload slot: a required/optional document, or one side of a two-sided one.
 public record UploadSlot(
     string DocumentKey, CSCMasterPro.Domain.Entities.DocumentSide Side, string Name, string? Note,
-    string Whose, string WhoseLabel, bool Optional, UploadedDocument? Upload, string Stage = DocumentStages.Start);
+    string Whose, string WhoseLabel, bool Optional, UploadedDocument? Upload, string Stage = DocumentStages.Start,
+    bool Ocr = true);   // read when uploaded (else kept as a picture only)
 
 public record ApplicationDto(
     Guid Id, string ServiceKey, string ServiceCode, string ServiceName, CSCMasterPro.Domain.Entities.JobStatus Status,

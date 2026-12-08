@@ -38,6 +38,12 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
     for (final f in widget.form.fields)
       if (f.kind == 'text' || f.kind == 'digits') f.name: TextEditingController(text: f.value ?? ''),
   };
+  /// Family members (income certificate): fields named m1_..., m2_...; only the members in use are shown.
+  late final Set<int> _active = {
+    for (final f in widget.form.fields)
+      if (_memberOf(f) case final n? when (f.value ?? '').isNotEmpty && f.value != 'false') n,
+    if (!widget.form.fields.any((f) => _memberOf(f) != null && (f.value ?? '').isNotEmpty)) 1,
+  };
   final _otp = TextEditingController();
   late String _stage = widget.form.stage;
   late String _message = widget.form.message;
@@ -52,6 +58,52 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
     }
     _otp.dispose();
     super.dispose();
+  }
+
+  static int? _memberOf(PortalFormField f) {
+    final m = RegExp(r'^m(\d+)_').firstMatch(f.name);
+    return m == null ? null : int.parse(m.group(1)!);
+  }
+
+  List<int> get _slots => ({for (final f in _fields) if (_memberOf(f) != null) _memberOf(f)!}.toList()..sort());
+
+  /// Takes a member out: its boxes are emptied and it is not sent to e-Sevai.
+  void _removeMember(int n) => setState(() {
+        for (final f in _fields.where((f) => _memberOf(f) == n)) {
+          _text[f.name]?.clear();
+          _values.remove(f.name);
+        }
+        _active.remove(n);
+      });
+
+  void _addMember() => setState(() {
+        final next = _slots.where((n) => !_active.contains(n)).firstOrNull;
+        if (next != null) _active.add(next);
+      });
+
+  Widget _memberCard(int n, double width) {
+    final fields = _fields.where((f) => _memberOf(f) == n).toList();
+    final editable = _stage == 'edit' && !_busy;
+    return Card(
+      margin: const EdgeInsets.only(top: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Expanded(child: Text('Family member $n', style: Theme.of(context).textTheme.titleSmall)),
+            TextButton.icon(
+              onPressed: editable ? () => _removeMember(n) : null,
+              icon: const Icon(Icons.delete_outline, size: 18),
+              label: const Text('Remove'),
+            ),
+          ]),
+          Wrap(spacing: 16, runSpacing: 12, children: [
+            for (final f in fields)
+              if (_shown(f)) SizedBox(width: f.kind == 'check' ? width * 2 : width, child: _field(f)),
+          ]),
+        ]),
+      ),
+    );
   }
 
   ApplicationRepository get _repo => ref.read(applicationRepositoryProvider);
@@ -71,6 +123,11 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
 
   /// A list changed: pick it on e-Sevai and take the lists after it as e-Sevai has them now.
   Future<void> _choose(PortalFormField f, String value) async {
+    // A family member's list shares e-Sevai's boxes with the other members: just keep the choice here.
+    if (_memberOf(f) != null) {
+      setState(() => _values[f.name] = value);
+      return;
+    }
     setState(() => (_values[f.name] = value, _busyField = f.name));
     await _run(() async {
       final lists = widget.serviceForm
@@ -102,6 +159,7 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
 
   /// A field the portal shows only for a certain choice of another field.
   bool _shown(PortalFormField f) {
+    if (_memberOf(f) case final n? when !_active.contains(n)) return false;
     final rule = f.shownWhen;
     if (rule == null || !rule.contains('=')) return true;
     final field = rule.substring(0, rule.indexOf('='));
@@ -286,10 +344,22 @@ class _CanRegistrationDialogState extends ConsumerState<CanRegistrationDialog> {
                 final width = (box.maxWidth - 32 - (columns - 1) * 16) / columns;
                 return SingleChildScrollView(
                   padding: const EdgeInsets.all(16),
-                  child: Wrap(spacing: 16, runSpacing: 12, children: [
-                    for (final f in _fields)
-                      if (_shown(f))
-                        SizedBox(width: f.kind == 'check' || f.kind == 'radio' ? box.maxWidth - 32 : width, child: _field(f)),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Wrap(spacing: 16, runSpacing: 12, children: [
+                      for (final f in _fields)
+                        if (_memberOf(f) == null && _shown(f))
+                          SizedBox(width: f.kind == 'check' || f.kind == 'radio' ? box.maxWidth - 32 : width, child: _field(f)),
+                    ]),
+                    for (final n in _slots.where(_active.contains)) _memberCard(n, width),
+                    if (_slots.isNotEmpty && _active.length < _slots.length)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: OutlinedButton.icon(
+                          onPressed: _stage == 'edit' && !_busy ? _addMember : null,
+                          icon: const Icon(Icons.person_add_alt),
+                          label: const Text('Add family member'),
+                        ),
+                      ),
                   ]),
                 );
               },

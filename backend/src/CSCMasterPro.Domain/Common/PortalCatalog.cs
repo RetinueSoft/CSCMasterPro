@@ -129,10 +129,11 @@ public enum FormFieldKind
     Date,         // date picker: yyyy-MM-dd in the app, dd/MM/yyyy on the portal
     Check,        // tick box ("true" = ticked)
     Radio,        // choice buttons (Yes / No …); Selector finds all the buttons of the group
+    Button,       // pressed (e.g. "Add" after a family member) when the field named in PressWhen has a value; not shown in the app
 }
 
 /// How a value is guessed from the application before the operator checks it.
-public enum FormGuess { None, Closest, Gender, Appellation, Relationship, YesNo, Widow }
+public enum FormGuess { None, Closest, Gender, Appellation, Relationship, YesNo, Widow, Age }
 
 /// One form field: its name (shared by app and robot), label, where it is (recorded
 /// selector), what fills it (profile keys, the first with a value) and how the value is
@@ -140,7 +141,11 @@ public enum FormGuess { None, Closest, Gender, Appellation, Relationship, YesNo,
 public record FormField(
     string Name, string Label, string Selector, FormFieldKind Kind, string[] Keys,
     bool Required = false, FormGuess Guess = FormGuess.None, bool ReadOnly = false, string[]? CopyTo = null,
-    string? ShownWhen = null);
+    string? ShownWhen = null, string? Default = null, string? PressWhen = null, int RationMember = 0, bool Later = false);
+// Default: what the app offers when nothing is known (a list: the option starting with it).
+// PressWhen: for a Button, the field that must have a value for it to be pressed.
+// RationMember: n > 0 = the n-th other family member on the ration card (the applicant left out).
+// Later: the portal shows it only after another field is set (e.g. a tick box); listed anyway.
 // ReadOnly: shown in the app for checking (the portal fills it, e.g. from the CAN); never typed.
 // CopyTo: when the operator picks this list, the same choice goes to these lists too (e.g.
 // the father's community to the mother's and the requested one); picking those changes only them.
@@ -193,7 +198,7 @@ public static class PortalFormMaps
         new("door", "Building / Door / Flat No.", "[id='canreg:buildnum']", FormFieldKind.Text, [CanonicalKeys.AddressDoor], true),
         new("pincode", "Pin Code / அஞ்சல் எண்", "[id='canreg:cpin']", FormFieldKind.Digits,
             [CanonicalKeys.AddressPincode, CanonicalKeys.AddressTaPincode], true),
-        new("sameAddress", "Permanent address same as above", "[id='canreg:sameadd']", FormFieldKind.Check, []),
+        new("sameAddress", "Permanent address same as above", "[id='canreg:sameadd']", FormFieldKind.Check, [], Default: "true"),
         new("mobile", "Mobile Number / தொலைபேசி எண்", "[id='canreg:mobile']", FormFieldKind.Digits, [CanonicalKeys.Mobile], true),
     ];
 
@@ -285,10 +290,64 @@ public static class PortalFormMaps
         ],
         "[id='btnSubmit']");
 
+    /// REV-103 Income Certificate: tnedistrict edaweb/common/IncomeCertificate.xhtml, RECORDED
+    /// from the live form on 2026-12-07 (with a member added and "Others" ticked). The applicant's
+    /// details come from the CAN (shown for checking). The operator gives the family members: each
+    /// is filled and added with "Add" (the same boxes are reused), then Submit. The first member is
+    /// the applicant (Self), earning by "Others" (kooli, 4000); the others are named from the
+    /// ration card. Only the "Others" income source is mapped; the amount boxes (and the monthly /
+    /// annual totals, which e-Sevai works out) appear after it is ticked.
+    public const int IncomeMemberSlots = 6;
+
+    private static IEnumerable<FormField> IncomeMember(int n)
+    {
+        var p = $"m{n}_";
+        var first = n == 1;
+        var t = $"Member {n} - ";
+        yield return new(p + "nameEn", t + "Name", "[id='incme:fmdNameId']", FormFieldKind.Text, first ? [CanonicalKeys.NameEn] : [], first);
+        yield return new(p + "nameTa", t + "பெயர்", "[id='incme:fmdNameTmId']", FormFieldKind.Text, first ? [CanonicalKeys.NameTa] : [], first, RationMember: first ? 0 : n - 1);
+        yield return new(p + "age", t + "Age", "[id='incme:fmdDob']", FormFieldKind.Digits, [], first, first ? FormGuess.Age : FormGuess.None);
+        yield return new(p + "sex", t + "Sex", "[id='incme:sexId']", FormFieldKind.Select, first ? [CanonicalKeys.Gender] : [], first, first ? FormGuess.Gender : FormGuess.None);
+        yield return new(p + "relation", t + "Relationship", "[id='incme:fmdRelationId']", FormFieldKind.Select, [], first, Default: first ? "Self" : null);
+        yield return new(p + "profession", t + "Profession", "[id='incme:fmdProffId']", FormFieldKind.Select, [], first);
+        yield return new(p + "others", t + "Income from Others (kooli etc.)", "[id='incme:oth']", FormFieldKind.Check, [], Default: first ? "true" : null);
+        yield return new(p + "amount", t + "Others: income (Rs.)", "[id='incme:othTxtId']", FormFieldKind.Digits, [], Default: first ? "4000" : null, Later: true);
+        yield return new(p + "specify", t + "Others: what", "[id='incme:othTxtSpecifyId']", FormFieldKind.Text, [], Default: first ? "Kooli" : null, Later: true);
+        yield return new(p + "specifyTa", t + "மற்றவர்கள்", "[id='incme:othTxtSpecifyTmId']", FormFieldKind.Text, [], Default: first ? "கூலி" : null, Later: true);
+        yield return new(p + "add", "Add member", "[id='incme:submit1']", FormFieldKind.Button, [], PressWhen: p + "nameEn");
+    }
+
+    public static readonly PortalFormMap TnIncomeCertificate = new("tn.REV-103", "Income Certificate (REV-103)",
+        "[id='incme:totalFamilyMember']",
+        [
+            new("appellation", "Appellation", "[id='incme:appellationId']", FormFieldKind.Select, [], ReadOnly: true),
+            new("appName", "Applicant Name", "[id='incme:appNameId']", FormFieldKind.Text, [], ReadOnly: true),
+            new("appNameTa", "விண்ணப்பதாரர் பெயர்", "[id='incme:appNameTmId']", FormFieldKind.Text, [], ReadOnly: true),
+            new("aadhaar", "Aadhaar No.", "[id='incme:aadharno']", FormFieldKind.Text, [], ReadOnly: true),
+            new("relation", "Relationship", "[id='incme:relationshipId']", FormFieldKind.Select, [], ReadOnly: true),
+            new("fatherName", "Father / Husband / Guardian Name", "[id='incme:fatherId']", FormFieldKind.Text, [], ReadOnly: true),
+            new("dob", "Date of Birth", "[id='incme:dateobInputDate']", FormFieldKind.Text, [], ReadOnly: true),
+            new("gender", "Gender", "[id='incme:genderId']", FormFieldKind.Select, [], ReadOnly: true),
+            new("marital", "Marital Status", "[id='incme:maritalId']", FormFieldKind.Select, [], ReadOnly: true),
+            new("religion", "Religion", "[id='incme:religionId']", FormFieldKind.Select, [], ReadOnly: true),
+            new("community", "Community", "[id='incme:communityId']", FormFieldKind.Select, [], ReadOnly: true),
+            new("occupation", "Occupation", "[id='incme:occupationid']", FormFieldKind.Select, [], ReadOnly: true),
+            new("district", "District", "[id='incme:cDistrictId']", FormFieldKind.Select, [], ReadOnly: true),
+            new("taluk", "Taluk", "[id='incme:cTalukId']", FormFieldKind.Select, [], ReadOnly: true),
+            new("village", "Revenue Village", "[id='incme:cRvId']", FormFieldKind.Select, [], ReadOnly: true),
+            new("mobile", "Mobile Number", "[id='incme:mobileId']", FormFieldKind.Text, [], ReadOnly: true),
+            new("email", "Email Id", "[id='incme:emailId']", FormFieldKind.Text, [], ReadOnly: true),
+            new("totalMembers", "Total number of family members", "[id='incme:totalFamilyMember']", FormFieldKind.Digits,
+                [CanonicalKeys.RationFamilyCount], true),
+            .. Enumerable.Range(1, IncomeMemberSlots).SelectMany(IncomeMember),
+        ],
+        "[id='incme:submit']");
+
     /// Service application forms by service code (the robot fills the one for the open service).
     public static readonly IReadOnlyDictionary<string, PortalFormMap> ServiceForms = new Dictionary<string, PortalFormMap>
     {
         ["REV-101"] = TnCommunityCertificate,
+        ["REV-103"] = TnIncomeCertificate,
         ["REV-109"] = TnWidowCertificate,
     };
 }
@@ -325,6 +384,16 @@ public static class PortalUploadMaps
             new("Community Certificate", ["parent_community_certificate", "school_record"], [CanonicalKeys.CommunityCertificateNo], "1"),
             new("Self-Declaration", ["self_declaration"], [], "1"),
         ],
+        // REV-103 Income Certificate: RECORDED 2026-12-07. e-Sevai offers only these types (and a
+        // Bonded Labour one that is never needed): there is none for an occupation proof (salary
+        // certificate, land records ...), so those stay with the application only.
+        ["REV-103"] =
+        [
+            new("Applicant Photo", ["photo"], [], "1"),
+            new("Any Address Proof", ["aadhaar"], [CanonicalKeys.AadhaarNumber]),
+            new("Family or Smart Card", ["ration_card"], [CanonicalKeys.RationCardNo], "1"),
+            new("Self-Declaration", ["self_declaration"], [], "1"),
+        ],
         // REV-109 Widow Certificate: e-Sevai's List of Documents (seen 2026-12-07): 1 Photo, 2 Any Address
         // Proof, 3 Death Certificate of Husband, 4 Marriage Registration certificate or any other
         // document proving marriage, 5 Self Declaration of Applicant, 6 Other Documents (optional).
@@ -335,7 +404,9 @@ public static class PortalUploadMaps
             new("Photo", ["photo"], [], "1"),
             new("Any Address Proof", ["aadhaar"], [CanonicalKeys.AadhaarNumber]),
             new("Death Certificate", ["husband_death_certificate"], [], "1"),
-            new("Marriage Registration", ["marriage_proof"], [], "1"),
+            // The marriage certificate; when the application has none (the operator answered that it
+            // is not available), the applicant's Aadhaar (already uploaded) goes as the marriage proof.
+            new("Marriage Registration", ["marriage_proof", "aadhaar"], [], "1"),
             new("Self", ["self_declaration"], [], "1"),
             // "Other Documents" (optional on e-Sevai): the ration card, front and back joined.
             new("Other Documents", ["ration_card"], [CanonicalKeys.RationCardNo], "1", Optional: true),

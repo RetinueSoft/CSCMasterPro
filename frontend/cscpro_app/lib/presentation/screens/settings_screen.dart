@@ -46,6 +46,28 @@ class _ServicesTab extends ConsumerStatefulWidget {
 
 class _ServicesTabState extends ConsumerState<_ServicesTab> {
   final _busy = <String>{};
+  /// The e-Sevai robot's browser: hidden (default) or a visible window for testing. One setting
+  /// for every service; used from the next e-Sevai login.
+  bool? _robotHidden;
+
+  @override
+  void initState() {
+    super.initState();
+    ref.read(portalRepositoryProvider).robotHidden().then((h) {
+      if (mounted) setState(() => _robotHidden = h);
+    }, onError: (_) {});
+  }
+
+  Future<void> _setRobotWindow(bool show) async {
+    try {
+      final h = await ref.read(portalRepositoryProvider).setRobotHidden(!show);
+      if (!mounted) return;
+      setState(() => _robotHidden = h);
+      showMessage(context, 'Saved. It applies from the next e-Sevai login (or Log in again).');
+    } catch (e) {
+      if (mounted) showMessage(context, '$e', error: true);
+    }
+  }
 
   Future<void> _set(List<ServiceActivation> services, bool isActive) async {
     setState(() => _busy.addAll(services.map((s) => s.key)));
@@ -89,6 +111,20 @@ class _ServicesTabState extends ConsumerState<_ServicesTab> {
                 child: const Text('Turn all on'),
               ),
             ]),
+            if (_robotHidden != null) ...[
+              const SizedBox(height: 12),
+              Card(
+                child: SwitchListTile(
+                  secondary: const Icon(Icons.web_asset_outlined),
+                  value: !_robotHidden!,
+                  onChanged: _setRobotWindow,
+                  title: const Text('Show the e-Sevai browser window (testing)'),
+                  subtitle: Text(_robotHidden!
+                      ? 'Off: e-Sevai runs hidden for every service; the operator only sees the CAPTCHA in the app.'
+                      : 'On: the robot works in a visible Edge window on this PC, for every service. Applies from the next login.'),
+                ),
+              ),
+            ],
             const SizedBox(height: 16),
             Expanded(
               child: Card(

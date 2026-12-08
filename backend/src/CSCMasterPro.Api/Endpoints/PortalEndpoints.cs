@@ -25,8 +25,9 @@ public static class PortalEndpoints
         });
 
         // Opens the login page, types the saved user ID and password, takes the CAPTCHA picture.
-        group.MapPost("/{portalKey}/login", async (string portalKey, HttpContext http, PortalRobotService robot, CancellationToken ct) =>
-            (await robot.StartLoginAsync(portalKey, http.User.UserId(), ct)).ToHttpResult());
+        // fresh=true: "Log in again": the robot's window is closed and the login starts over.
+        group.MapPost("/{portalKey}/login", async (string portalKey, bool? fresh, HttpContext http, PortalRobotService robot, CancellationToken ct) =>
+            (await robot.StartLoginAsync(portalKey, http.User.UserId(), ct, fresh == true)).ToHttpResult());
 
         group.MapGet("/{portalKey}/session", (string portalKey, PortalRobotService robot) =>
             Results.Ok(robot.Status(portalKey)));

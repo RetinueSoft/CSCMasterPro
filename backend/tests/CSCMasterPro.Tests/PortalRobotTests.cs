@@ -612,6 +612,96 @@ public class PortalRobotTests : IAsyncLifetime
         Assert.Equal("done", done.Stage);
     }
 
+    [Fact]
+    public async Task Log_in_again_closes_the_robots_window_and_starts_a_new_login()
+    {
+        await _robot.RunLoginAsync("tn.esevai", LocalMap(), Creds, default);
+        await _robot.SubmitCaptchaAsync("tn.esevai", "GOOD", default);
+        var old = _robot.Page!;
+
+        var again = await _robot.RunLoginAsync("tn.esevai", LocalMap(), Creds, default, fresh: true);
+        Assert.Equal(RobotState.WaitingForCaptcha, again.State);
+        Assert.True(old.IsClosed);                  // the old window is gone
+        Assert.False(_robot.Page!.IsClosed);       // a new one shows the login page
+        Assert.NotSame(old, _robot.Page);
+    }
+
+    // Shaped like the recorded REV-103 form (IncomeCertificate.xhtml): family member boxes, the
+    // "Others" tick box that shows the amount boxes, "Add" (the boxes are reused; Self goes
+    // once used) and Submit.
+    private const string IncomePage = """
+        <html><head><title>Income</title></head><body><h1>Income Certificate</h1>
+        <input id="incme:appNameId" value="Selvam" disabled />
+        <input id="incme:totalFamilyMember" maxlength="2" />
+        <input id="incme:fmdNameId" /><input id="incme:fmdNameTmId" /><input id="incme:fmdDob" />
+        <select id="incme:sexId"><option value="">S E L E C T</option><option value="F">Female</option><option value="M">Male</option></select>
+        <select id="incme:fmdRelationId"><option value="">S E L E C T</option><option value="S">Self</option><option value="W">Wife</option></select>
+        <select id="incme:fmdProffId"><option value="">S E L E C T</option><option value="P">Private</option><option value="H">Household/Dependent</option></select>
+        <input type="checkbox" id="incme:oth" onclick="document.getElementById('o').style.display = this.checked ? '' : 'none'" />
+        <div id="o" style="display:none"><input id="incme:othTxtId" maxlength="12" /><input id="incme:othTxtSpecifyId" /><input id="incme:othTxtSpecifyTmId" /></div>
+        <button id="incme:submit1" onclick="add(); return false;">Add</button>
+        <div id="table"></div>
+        <button id="incme:submit" onclick="location.href='upload.html'">Submit</button>
+        <script>
+          function v(id) { return document.getElementById(id).value; }
+          function add() {
+            var rel = document.getElementById('incme:fmdRelationId');
+            document.getElementById('table').insertAdjacentHTML('beforeend', '<p>' + v('incme:fmdNameId') + '|' + rel.options[rel.selectedIndex].text + '|' +
+              v('incme:fmdProffId') + '|' + (document.getElementById('incme:oth').checked ? v('incme:othTxtId') + ' ' + v('incme:othTxtSpecifyId') : '') + '</p>');
+            if (rel.value === 'S') rel.remove(rel.selectedIndex);
+            for (var id of ['incme:fmdNameId', 'incme:fmdNameTmId', 'incme:fmdDob', 'incme:othTxtId', 'incme:othTxtSpecifyId', 'incme:othTxtSpecifyTmId']) document.getElementById(id).value = '';
+            document.getElementById('incme:oth').checked = false; document.getElementById('o').style.display = 'none';
+            for (var s of ['incme:sexId', 'incme:fmdRelationId', 'incme:fmdProffId']) document.getElementById(s).selectedIndex = 0;
+          }
+        </script></body></html>
+        """;
+
+    [Fact]
+    public async Task Rev103_family_members_are_filled_and_added_one_by_one()
+    {
+        File.WriteAllText(Path.Combine(_dir, "income.html"), IncomePage);
+        File.WriteAllText(Path.Combine(_dir, "upload.html"), "<html><head><title>Upload</title></head><body><h1>Upload Documents</h1></body></html>");
+        await _robot.RunLoginAsync("tn.esevai", LocalMap(), Creds, default);
+        await _robot.SubmitCaptchaAsync("tn.esevai", "GOOD", default);
+        await _robot.OpenServiceAsync("tn.esevai", "REV-103", "Income Certificate", default);
+        await _robot.Page!.GotoAsync(new Uri(Path.Combine(_dir, "income.html")).AbsoluteUri);
+        var map = PortalFormMaps.ServiceForms["REV-103"];
+        var profile = new Dictionary<string, string>
+        {
+            [CanonicalKeys.NameEn] = "Selvam", [CanonicalKeys.NameTa] = "செல்வம்", [CanonicalKeys.Gender] = "Male", [CanonicalKeys.Dob] = "1980-01-01",
+            [CanonicalKeys.RationFamilyCount] = "3", ["ration.member1"] = "செல்வம்", ["ration.member2"] = "கவிதா", ["ration.member3"] = "அருண்",
+        };
+
+        Assert.True(await _robot.IsFormOpenAsync(map));
+        var form = (await _robot.OpenServiceFormAsync(map, profile, null, default)).Value!;
+        var f = form.Fields.ToDictionary(x => x.Name);
+        Assert.Equal("Selvam", f["appName"].Value);
+        Assert.Equal("3", f["totalMembers"].Value);
+        Assert.Equal("Selvam", f["m1_nameEn"].Value);
+        Assert.Equal(DateTime.Today.Year - 1980 - (DateTime.Today < new DateTime(DateTime.Today.Year, 1, 1) ? 1 : 0), int.Parse(f["m1_age"].Value!));
+        Assert.Equal("M", f["m1_sex"].Value);
+        Assert.Equal("S", f["m1_relation"].Value);   // Self
+        Assert.Equal(("true", "4000", "Kooli"), (f["m1_others"].Value, f["m1_amount"].Value, f["m1_specify"].Value));
+        Assert.Equal("கவிதா", f["m2_nameTa"].Value);   // the applicant is left out of the ration card's members
+        Assert.Equal("அருண்", f["m3_nameTa"].Value);
+        Assert.DoesNotContain(form.Fields, x => x.Name.EndsWith("_add"));
+
+        var filled = (await _robot.FillServiceFormAsync(map, new Dictionary<string, string>
+        {
+            ["totalMembers"] = "2",
+            ["m1_nameEn"] = "Selvam", ["m1_nameTa"] = "செல்வம்", ["m1_age"] = "45", ["m1_sex"] = "M", ["m1_relation"] = "S", ["m1_profession"] = "P",
+            ["m1_others"] = "true", ["m1_amount"] = "4000", ["m1_specify"] = "Kooli", ["m1_specifyTa"] = "கூலி",
+            ["m2_nameEn"] = "Kavitha", ["m2_nameTa"] = "கவிதா", ["m2_age"] = "40", ["m2_sex"] = "F", ["m2_relation"] = "W", ["m2_profession"] = "H",
+        }, default)).Value!;
+        Assert.Equal("submit", filled.Stage);
+        var table = await _robot.Page.InnerTextAsync("#table");
+        Assert.Contains("Selvam|Self|P|4000 Kooli", table);   // the page lists the profession's code
+        Assert.Contains("Kavitha|Wife|H|", table);
+        Assert.Equal("2", await _robot.Page.InputValueAsync("[id='incme:totalFamilyMember']"));
+
+        Assert.Equal("done", (await _robot.SubmitServiceFormAsync(map, default)).Value!.Stage);
+    }
+
     // Shaped like the recorded uploadDocs.xhtml: document type list, document number, a hidden
     // RichFaces file box whose Upload button appears once a file is given, the list of
     // uploaded documents, and the error line ss:msg2.

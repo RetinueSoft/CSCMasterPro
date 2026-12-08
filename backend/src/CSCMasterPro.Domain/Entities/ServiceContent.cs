@@ -35,6 +35,8 @@ public class ServiceDocumentRow
 
     /// Both sides are needed (e.g. Aadhaar, smart ration card): two upload slots.
     public bool FrontAndBack { get; set; }
+    /// Read (Aadhaar QR / OCR) when uploaded; off: kept as a picture only.
+    public bool Ocr { get; set; }
 
     /// When it is uploaded: DocumentStages.Start (before the portal is filled) or
     /// DocumentStages.BeforePayment (e.g. the self declaration, signed after filling).
