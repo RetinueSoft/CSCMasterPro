@@ -27,7 +27,7 @@ class ApplicationsScreen extends ConsumerWidget {
                       ListTile(
                         leading: SizedBox(width: 72, child: Text(a.serviceCode, style: const TextStyle(fontWeight: FontWeight.w600))),
                         title: Text(a.applicantName == null ? a.serviceName : '${a.serviceName}  ·  ${a.applicantName}'),
-                        subtitle: Text('${a.mobile == null ? '' : '📱 ${a.mobile}  ·  '}${a.requiredUploaded} of ${a.requiredSlots} uploads  ·  '
+                        subtitle: Text('${a.pcName == null ? '' : '🖥 ${a.pcName}  ·  '}${a.mobile == null ? '' : '📱 ${a.mobile}  ·  '}${a.requiredUploaded} of ${a.requiredSlots} uploads  ·  '
                             'started ${a.createdAt.day.toString().padLeft(2, '0')}/${a.createdAt.month.toString().padLeft(2, '0')}/${a.createdAt.year}'),
                         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
                           StageChip(stage: a.portalStage),

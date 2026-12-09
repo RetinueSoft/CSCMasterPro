@@ -46,6 +46,24 @@ void main() {
     expect(PrintLayout.photoSheet([(photo, 5), (other, 4)]), throwsArgumentError); // 9 do not fit
   });
 
+  test('each photo on a photo sheet has a pure black 1 px border, not grey', () async {
+    final white = await _png(350, 450, 0xFFFFFFFF);
+    final sheet = await PrintLayout.photoSheet([(white, 4)]);
+    final image = await decode(sheet);
+    final data = (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!;
+    var black = 0, other = 0;
+    for (var i = 0; i < image.width * image.height; i++) {
+      final r = data.getUint8(i * 4), g = data.getUint8(i * 4 + 1), b = data.getUint8(i * 4 + 2);
+      if (r == 0 && g == 0 && b == 0) {
+        black++;
+      } else if (r < 250 || g < 250 || b < 250) {
+        other++; // grey or smoothed edge
+      }
+    }
+    expect(black, greaterThan(1000)); // 4 photos, each a rectangle of a few hundred pixels per side
+    expect(other, 0);
+  });
+
   test('an empty page is refused', () async {
     expect(PrintLayout.page([], 'A4'), throwsArgumentError);
   });

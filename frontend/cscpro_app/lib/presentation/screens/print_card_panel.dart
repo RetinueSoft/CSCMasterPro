@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -7,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../application/providers.dart';
 import '../../core_engine/models.dart';
 import '../../foundation/api_client.dart';
+import '../../foundation/local_store.dart';
 import '../../foundation/open_pdf.dart';
 import '../../foundation/print_layout.dart';
 import '../widgets/common.dart';
@@ -54,13 +57,186 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
   /// Pieces by slot key, in the order of the slots.
   final Map<String, _Item> _items = {};
   bool _busy = false;
+  /// Print documents already sent to the printer ('A4', 'A3', '6×4'); when all that are shown are printed the application is Complete.
+  final Set<String> _printed = {};
+
+  final _folderName = TextEditingController();
+  String get _storeKey => 'print:${widget.application.id}';
+  Timer? _saveTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _folderName.text = widget.application.folderName ?? '';
+    _restore();
+  }
 
   @override
   void dispose() {
+    if (_saveTimer?.isActive ?? false) _saveNow(); // not lost when the screen is left
+    _saveTimer?.cancel();
+    _folderName.dispose();
     for (final p in _pages) {
       p.dispose();
     }
     super.dispose();
+  }
+
+  /// Keeps what was prepared (the pieces, their pages and the options) in this browser, so the application
+  /// opens as it was left. It stays on this PC; deleting the application removes it.
+  void _save() {
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 600), _saveNow);
+  }
+
+  void _saveNow() {
+    _syncFolder();
+    if (_items.isEmpty) {
+      localDelete(_storeKey);
+      return;
+    }
+    localSet(
+        _storeKey,
+        jsonEncode({
+          'pages': [for (final p in _pages) {'paper': p.paper, 'documentSize': p.documentSize}],
+          'items': [
+            for (final e in _items.entries) {'key': e.key, 'label': e.value.label, 'page': e.value.page, 'qty': e.value.qty, 'bytes': base64Encode(e.value.bytes)},
+          ],
+        }));
+  }
+
+  /// What is already written in the application's folder on this PC (key -> the picture).
+  final Map<String, Uint8List> _onDisk = {};
+  bool _inFolder = false; // the Shop Agent on this PC holds the pictures (shown as a note)
+
+  /// A readable file name for a piece: "Card 1 - Front" -> "card-1-front".
+  String _stem(String key) => (_items[key]?.label ?? key).toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '-').replaceAll(RegExp(r'^-|-$'), '');
+
+  /// Writes the pieces into the application's folder in the Shop Agent's images folder on this PC (so "Open images
+  /// folder" shows them), and removes the ones taken out. Goes to the agent on this PC only, never to the server.
+  Future<void> _syncFolder({String? folder}) async {
+    folder ??= widget.application.folderName;
+    if (folder == null) return;
+    final agent = await LocalAgent.find();
+    if (agent == null) return;
+    for (final e in _items.entries.toList()) {
+      if (identical(_onDisk[e.key], e.value.bytes)) continue;
+      final stem = _stem(e.key);
+      // A picture re-named (e.g. its label changed) leaves no old file behind.
+      final old = _onDiskStems[e.key];
+      if (old != null && old != stem) await agent.deletePicture(folder, old);
+      if (await agent.savePicture(folder, stem, e.value.bytes)) {
+        _onDisk[e.key] = e.value.bytes;
+        _onDiskStems[e.key] = stem;
+        if (mounted && !_inFolder) setState(() => _inFolder = true);
+      }
+    }
+    for (final k in _onDisk.keys.where((k) => !_items.containsKey(k)).toList()) {
+      final stem = _onDiskStems.remove(k);
+      if (stem != null) await agent.deletePicture(folder, stem);
+      _onDisk.remove(k);
+    }
+  }
+
+  /// The names the pictures were written under (a name is kept until the picture is removed).
+  final Map<String, String> _onDiskStems = {};
+
+  /// A print button was pressed: the sheets that went to the printer are kept in the folder too.
+  Future<void> _saveSheets(String kind, List<Uint8List> sheets, {String? folder}) async {
+    folder ??= widget.application.folderName;
+    final agent = folder == null ? null : await LocalAgent.find();
+    if (agent == null) return;
+    _lastPrinted[kind] = sheets;
+    for (var i = 0; i < sheets.length; i++) {
+      await agent.savePicture(folder!, 'printed-${kind.replaceAll('×', 'x')}-${i + 1}', sheets[i]);
+    }
+  }
+
+  /// The sheets last sent to the printer, by kind (kept so a renamed folder gets them again).
+  final Map<String, List<Uint8List>> _lastPrinted = {};
+
+  /// The operator gave this application's folder on the shop PC a name (one application, one folder): the folder
+  /// itself is renamed on the shop PC, with the pictures in it (no new folder, nothing left behind).
+  Future<void> _renameFolder() async {
+    final name = _folderName.text.trim();
+    final old = widget.application.folderName;
+    if (name.isEmpty || name == old) return;
+    final repo = ref.read(applicationRepositoryProvider);
+    try {
+      final updated = await repo.setFolderName(widget.application.id, name);
+      final agent = await LocalAgent.find();
+      var moved = 'missing';
+      if (agent != null && old != null && updated.folderName != null) {
+        final (result, error) = await agent.renameFolder(old, updated.folderName!);
+        moved = result;
+        if (result == 'exists' || result == 'old' || result == 'error') {
+          // The folder could not be renamed on this PC: the name goes back, nothing is changed.
+          final auto = RegExp(r'^\d{4}-\d{2}-\d{2}_PRT_[0-9a-f]{8}$').hasMatch(old);
+          await repo.setFolderName(widget.application.id, auto ? '' : old);
+          if (mounted) {
+            _folderName.text = old;
+            showMessage(
+                context,
+                result == 'old'
+                    ? 'The Shop Agent on this PC is an older version and cannot rename folders. Install the newest agent (Config > Storage > Download), then try again.'
+                    : error ?? 'The folder could not be renamed on this PC. Close it in File Explorer and try again.',
+                error: true);
+          }
+          return;
+        }
+      }
+      // 'missing': nothing was in the old folder yet, so the pictures are written again under the new name.
+      if (moved != 'moved') {
+        _onDisk.clear();
+        _onDiskStems.clear();
+      }
+      widget.onChanged(updated);
+      _folderName.text = updated.folderName ?? name;
+      await _syncFolder(folder: updated.folderName);
+      if (mounted) showMessage(context, 'Folder renamed to ${updated.folderName}');
+    } on ApiException catch (e) {
+      if (mounted) {
+        showMessage(context, e.message, error: true);
+        _folderName.text = old ?? '';
+      }
+    }
+  }
+
+  /// Opens the application as it was left: the pieces come back and the sheets are made again.
+  Future<void> _restore() async {
+    final text = await localGet(_storeKey);
+    if (text == null || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final data = jsonDecode(text) as Map<String, dynamic>;
+      final pages = (data['pages'] as List).cast<Map<String, dynamic>>();
+      final items = (data['items'] as List).cast<Map<String, dynamic>>();
+      setState(() {
+        for (final p in _pages) {
+          p.dispose();
+        }
+        _pages
+          ..clear()
+          ..addAll([
+            for (final p in pages)
+              _PageDef()
+                ..paper = p['paper'] as String
+                ..documentSize = p['documentSize'] as String,
+          ]);
+        if (_pages.isEmpty) _pages.add(_PageDef());
+        for (final i in items) {
+          _items[i['key'] as String] = _Item(i['label'] as String, base64Decode(i['bytes'] as String), i['page'] as int, i['qty'] as int);
+        }
+      });
+      await _refresh(
+        pages: {for (var i = 0; i < _pages.length; i++) i},
+        photos: {for (final e in _items.entries) if (_isPhoto(e.key)) e.value.page},
+      );
+    } catch (_) {
+      // An unreadable copy is ignored: start empty.
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   UploadSlot _slot(String key, String side, String name) => UploadSlot(key, side, name, null, 'applicant', '', true, null, 'start', false);
@@ -106,9 +282,10 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
         for (var i = 0; i < pieces.length; i++) {
           final slot = pieces[i].slot!;
           final key = _key(slot.documentKey, slot.side);
-          // Stays on its page when picked again; a card side joins the page of its other side.
+          // Stays where it is when picked again; a card side joins the page of its other side; anything new
+          // (a new document, a new card number, a new photo) goes to the next free page / photo sheet.
           final other = _otherSide(key);
-          final page = _items[key]?.page ?? (other == null ? null : _items[other]?.page) ?? 0;
+          final page = _items[key]?.page ?? (other == null ? null : _items[other]?.page) ?? (_isPhoto(key) ? _freePhotoSheet() : _freePage());
           _items[key] = _Item(slot.side == 'Single' ? slot.name : '${slot.name} - ${slot.side}', cut[i], page, _items[key]?.qty ?? 8);
           if (_isPhoto(key)) {
             touchedPhotos.add(page);
@@ -156,6 +333,24 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
   }
 
   void _addPage() => setState(() => _pages.add(_PageDef()));
+
+  /// The first print page with no pieces on it, or a new page after the last one.
+  int _freePage() {
+    for (var i = 0; i < _pages.length; i++) {
+      if (_on(i).isEmpty) return i;
+    }
+    _pages.add(_PageDef());
+    return _pages.length - 1;
+  }
+
+  /// The first photo sheet with no photos on it, or the next number.
+  int _freePhotoSheet() {
+    var sheet = 0;
+    while (_photosOn(sheet).isNotEmpty) {
+      sheet++;
+    }
+    return sheet;
+  }
 
   void _removePage(int index) {
     setState(() {
@@ -207,6 +402,7 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
     final photos = _photosOn(sheet);
     if (photos.isEmpty) {
       if (mounted) setState(() => (_photoSheets.remove(sheet), _photoProblems.remove(sheet)));
+      _save();
       return;
     }
     try {
@@ -214,6 +410,7 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
       if (mounted) {
         setState(() {
           _photoSheets[sheet] = image;
+          _printed.remove(photoPaper);
           _photoProblems.remove(sheet);
         });
       }
@@ -247,6 +444,7 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
     final mine = _on(index);
     if (mine.isEmpty) {
       if (mounted) setState(() => (page.sheets = [], page.problem = null));
+      _save();
       return;
     }
     setState(() => (page.busy = true, page.problem = null));
@@ -262,16 +460,30 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
       }
       final sheets = await PrintLayout.page(entries, page.paper,
           documentSize: page.documentSize);
+      _printed.remove(page.paper);
       if (mounted) setState(() => page.sheets = sheets);
     } on ArgumentError catch (e) {
       if (mounted) setState(() => (page.sheets = [], page.problem = '${e.message}'));
     } finally {
       if (mounted) setState(() => page.busy = false);
+      _save();
     }
   }
 
   /// All sheets made for one paper size, in page order: one print document for A4, another for A3.
   List<Uint8List> _sheetsOf(String paper) => [for (final p in _pages) if (p.paper == paper) ...p.sheets];
+
+  /// A print button was pressed: that document counts as printed; when every document shown is printed the
+  /// application is marked Complete (nothing to press by hand).
+  Future<void> _printDocument(String kind, List<Uint8List> sheets, String paper) async {
+    printSheets(sheets, paper);
+    _saveSheets(kind, sheets); // a copy of what was printed, in the application's folder on this PC
+    _printed.add(kind);
+    final shown = {for (final p in _paperList) if (_sheetsOf(p).isNotEmpty) p, if (_photoSheets.isNotEmpty) photoPaper};
+    if (_printed.containsAll(shown) && widget.application.portalStage != 'Complete') await _done();
+  }
+
+  List<String> get _paperList => paperSizes.keys.toList();
 
   Future<void> _done() async {
     try {
@@ -345,21 +557,25 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
       );
 
   Widget _sheetPreview(List<Uint8List> sheets, String paper, double cardWidth) {
+    final a4 = paperSizes['A4']!;
     final ratio = paperSizes[paper]?.$1 == null ? photoPaperSize.$1 / photoPaperSize.$2 : paperSizes[paper]!.$1 / paperSizes[paper]!.$2;
     final w = cardWidth - 24 - 16; // card padding and panel padding
+    // Every card is as tall as an A4 / A3 page: a photo sheet (4 x 6 inch, taller) is shown smaller, not taller.
+    final height = w / (a4.$1 / a4.$2);
     return _panel(
       child: SizedBox(
-        // One sheet as wide as the card; more sheets scroll sideways.
-        height: w / ratio,
+        height: height,
         child: ListView(scrollDirection: Axis.horizontal, children: [
           for (final sheet in sheets)
             Padding(
               padding: const EdgeInsets.only(right: 8),
-              child: AspectRatio(
-                aspectRatio: ratio,
-                child: Container(
-                  decoration: const BoxDecoration(color: Colors.white, boxShadow: [BoxShadow(blurRadius: 3, color: Colors.black12)]),
-                  child: Image.memory(sheet, fit: BoxFit.contain),
+              child: Center(
+                child: AspectRatio(
+                  aspectRatio: ratio,
+                  child: Container(
+                    decoration: const BoxDecoration(color: Colors.white, boxShadow: [BoxShadow(blurRadius: 3, color: Colors.black12)]),
+                    child: Image.memory(sheet, fit: BoxFit.contain),
+                  ),
                 ),
               ),
             ),
@@ -384,23 +600,25 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
         ]),
         const SizedBox(height: 2),
         Text(mine.isEmpty ? 'No pieces yet' : mine.map((e) => e.value.label).join(' · '),
-            style: theme.textTheme.bodySmall, maxLines: 2, overflow: TextOverflow.ellipsis),
+            style: theme.textTheme.bodySmall, maxLines: 1, overflow: TextOverflow.ellipsis),
         const Divider(height: 20),
         if (mine.isNotEmpty) ...[
-          Row(children: [
+          SizedBox(
+            height: 32,
+            child: Row(children: [
             Expanded(child: Text(page.sheets.isEmpty ? '' : '${page.sheets.length} sheet(s) of ${page.paper}', style: theme.textTheme.bodySmall)),
             if (hasDocument)
               DropdownButton<String>(
                 isDense: true,
                 underline: const SizedBox.shrink(),
                 value: page.documentSize,
-                items: [for (final k in documentSizes) DropdownMenuItem(value: k, child: Text('Document: $k', style: const TextStyle(fontSize: 12)))],
+                items: [for (final k in documentSizes) DropdownMenuItem(value: k, child: Text(k, style: const TextStyle(fontSize: 12)))],
                 onChanged: (v) {
                   setState(() => page.documentSize = v!);
                   _rebuild(index);
                 },
               ),
-          ]),
+          ])),
           const SizedBox(height: 6),
           if (page.busy) const LinearProgressIndicator(),
           if (page.problem != null) Text(page.problem!, style: TextStyle(color: theme.colorScheme.error, fontSize: 12)),
@@ -417,7 +635,9 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
           const SizedBox(height: 2),
           Text('35×45 mm passport grid', style: theme.textTheme.bodySmall),
           const Divider(height: 20),
-          Row(children: [
+          SizedBox(
+            height: 32,
+            child: Row(children: [
             Expanded(child: Text(_photoSheets[g] == null ? '' : '1 sheet(s) of 6×4', style: theme.textTheme.bodySmall)),
             Flexible(
               child: Container(
@@ -427,7 +647,7 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
                     style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
               ),
             ),
-          ]),
+          ])),
           const SizedBox(height: 6),
           if (_photoProblems[g] != null) Text(_photoProblems[g]!, style: TextStyle(color: theme.colorScheme.error, fontSize: 12)),
           if (_photoSheets[g] != null) _sheetPreview([_photoSheets[g]!], photoPaper, width),
@@ -482,10 +702,14 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
         child: const Tooltip(message: 'Remove', child: Padding(padding: EdgeInsets.all(2), child: Icon(Icons.close, size: 16))),
       );
 
-  Widget _tileTitle(ThemeData theme, String title, Widget trailing) => Row(children: [
-        Expanded(child: Text(title, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700))),
-        trailing,
-      ]);
+  /// A tile's title row (the same height in every tile, so all the tiles come out the same size).
+  Widget _tileTitle(ThemeData theme, String title, Widget trailing) => SizedBox(
+        height: 24,
+        child: Row(children: [
+          Expanded(child: Text(title, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700), overflow: TextOverflow.ellipsis)),
+          trailing,
+        ]),
+      );
 
   /// The page (and its paper) of a card or document: one dropdown and one A4 | A3 choice.
   Widget _pageFooter(String key) {
@@ -539,7 +763,7 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
                 child: Text('No $name yet', style: theme.textTheme.bodySmall),
               ),
               const SizedBox(height: 2),
-              Text(name, style: const TextStyle(fontSize: 12)),
+              SizedBox(height: 20, child: Align(alignment: Alignment.centerLeft, child: Text(name, style: const TextStyle(fontSize: 12)))),
             ],
           ]),
         );
@@ -554,37 +778,49 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
     );
   }
 
-  /// A photo or a document.
+  /// The picture area of every tile is this high (a card's two sides with their captions take the same).
+  static const _pictureHeight = 92.0;
+
+  /// A photo or a document: laid out like a card tile so all the tiles are the same size.
   Widget _singleTile(ThemeData theme, MapEntry<String, _Item> e) {
     final photo = _isPhoto(e.key);
     return _surface(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        _tileTitle(theme, e.value.label, _removeButton(e.key)),
+        _tileTitle(
+          theme,
+          e.value.label,
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            if (photo) Text('4×6 in · 35×45 mm', style: theme.textTheme.bodySmall),
+            const SizedBox(width: 6),
+            _removeButton(e.key),
+          ]),
+        ),
         const SizedBox(height: 8),
-        _panel(child: _thumb(e.key, height: 110)),
+        _panel(child: _thumb(e.key, height: _pictureHeight)),
         const Divider(height: 20),
-        if (photo) ...[
-          // A photo goes on a 4 x 6 inch sheet (35 x 45 mm); photos can share a sheet, 4 or 8 copies each.
-          DropdownButton<int>(
-            isDense: true,
-            isExpanded: true,
-            underline: const SizedBox.shrink(),
-            value: e.value.page,
-            items: [
-              for (var g = 0; g <= _lastPhotoSheet; g++) DropdownMenuItem(value: g, child: Text('On photo sheet ${g + 1}', style: const TextStyle(fontSize: 13))),
-              const DropdownMenuItem(value: -1, child: Text('+ New photo sheet', style: TextStyle(fontSize: 13))),
-            ],
-            onChanged: (v) => _movePhoto(e.key, v == -1 ? _lastPhotoSheet + 1 : v!),
-          ),
-          const SizedBox(height: 4),
+        if (photo)
+          // A photo goes on a 4 x 6 inch sheet; photos can share a sheet, 4 or 8 copies each.
           Row(children: [
-            Expanded(child: Text('4×6 in · 35×45 mm', style: theme.textTheme.bodySmall)),
+            Expanded(
+              child: DropdownButton<int>(
+                isDense: true,
+                isExpanded: true,
+                underline: const SizedBox.shrink(),
+                value: e.value.page,
+                items: [
+                  for (var g = 0; g <= _lastPhotoSheet; g++) DropdownMenuItem(value: g, child: Text('On sheet ${g + 1}', style: const TextStyle(fontSize: 13))),
+                  const DropdownMenuItem(value: -1, child: Text('+ New sheet', style: TextStyle(fontSize: 13))),
+                ],
+                onChanged: (v) => _movePhoto(e.key, v == -1 ? _lastPhotoSheet + 1 : v!),
+              ),
+            ),
+            const SizedBox(width: 6),
             _pill<int>([(4, '4'), (8, '8')], e.value.qty, (v) {
               setState(() => e.value.qty = v);
               _rebuildPhoto(e.value.page);
             }),
-          ]),
-        ] else
+          ])
+        else
           _pageFooter(e.key),
       ]),
     );
@@ -628,6 +864,8 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
                       _items.clear();
                       _photoSheets.clear();
                       _photoProblems.clear();
+                      _printed.clear();
+                      _save();
                       for (final p in _pages) {
                         p.sheets = [];
                         p.problem = null;
@@ -646,11 +884,33 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
             ]),
           ),
       ]),
+      const SizedBox(height: 10),
+      SizedBox(
+        width: 520,
+        child: TextField(
+          controller: _folderName,
+          decoration: InputDecoration(
+            isDense: true,
+            labelText: 'Folder name on the shop PC (inside the images folder)',
+            helperText: 'One application, one folder. Press Enter or the tick to save the name.',
+            suffixIcon: IconButton(tooltip: 'Save the folder name', icon: const Icon(Icons.check), onPressed: _renameFolder),
+          ),
+          onSubmitted: (_) => _renameFolder(),
+        ),
+      ),
       if (_busy) const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator()),
+      if (_inFolder && widget.application.folderName != null)
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Text("The pictures are kept in this application's folder on this PC: ${widget.application.folderName} (tray icon of the Shop Agent > Open images folder).",
+              style: theme.textTheme.bodySmall),
+        ),
       if (_items.isNotEmpty) ...[
         const SizedBox(height: 12),
         _band(const Color(0xFFF8F8FC), _grid(pieceTiles)),
       ],
+      // Nothing to lay out until something is uploaded: no empty page, no buttons.
+      if (_items.isNotEmpty) ...[
       const SizedBox(height: 16),
       // Pages grouped by layout: the A4 pages, then the A3 pages, then the photo sheets (4 x 6 inch) as the last columns.
       _band(
@@ -658,7 +918,8 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
         _grid([
           for (final paper in paperSizes.keys)
             for (var i = 0; i < _pages.length; i++)
-              if (_pages[i].paper == paper) (w) => _pageCard(theme, i, w),
+              // A page with no cards or documents on it is not shown (e.g. Page 1 when only photos are used).
+              if (_pages[i].paper == paper && _on(i).isNotEmpty) (w) => _pageCard(theme, i, w),
           for (final g in photoGroups) (w) => _photoCard(theme, w, g),
         ]),
       ),
@@ -666,36 +927,24 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
       const Divider(height: 1),
       const SizedBox(height: 12),
       Wrap(spacing: 8, runSpacing: 8, children: [
-        OutlinedButton.icon(
-          style: OutlinedButton.styleFrom(shape: const StadiumBorder()),
-          onPressed: _addPage,
-          icon: const Icon(Icons.note_add_outlined, size: 18),
-          label: const Text('Add a page'),
-        ),
         // Three documents: every A4 sheet in one, every A3 sheet in the other, every 4 x 6 inch photo sheet in the third.
         for (final paper in paperSizes.keys)
           if (_sheetsOf(paper).isNotEmpty)
             FilledButton.icon(
               style: FilledButton.styleFrom(shape: const StadiumBorder()),
-              onPressed: () => printSheets(_sheetsOf(paper), paper),
+              onPressed: () => _printDocument(paper, _sheetsOf(paper), paper),
               icon: const Icon(Icons.print_outlined, size: 18),
               label: Text('Print all $paper (${_sheetsOf(paper).length} sheet${_sheetsOf(paper).length == 1 ? '' : 's'})'),
             ),
         if (_photoSheets.isNotEmpty)
           FilledButton.icon(
             style: FilledButton.styleFrom(shape: const StadiumBorder()),
-            onPressed: () => printSheets([for (final k in _photoSheets.keys.toList()..sort()) _photoSheets[k]!], photoPaper),
+            onPressed: () => _printDocument(photoPaper, [for (final k in _photoSheets.keys.toList()..sort()) _photoSheets[k]!], photoPaper),
             icon: const Icon(Icons.print_outlined, size: 18),
             label: Text('Print all 6×4 (${_photoSheets.length} sheet${_photoSheets.length == 1 ? '' : 's'})'),
           ),
-        if (anySheets && widget.application.portalStage != 'Complete')
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(shape: const StadiumBorder()),
-            onPressed: _done,
-            icon: const Icon(Icons.check_circle_outline, size: 18),
-            label: const Text('Printed — mark done'),
-          ),
       ]),
+      ],
       if (anySheets)
         Padding(
           padding: const EdgeInsets.only(top: 8),

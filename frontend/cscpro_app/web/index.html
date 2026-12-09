@@ -41,6 +41,34 @@
     For more details:
     * https://docs.flutter.dev/platform-integration/web/initialization
   -->
+  <!-- A small store in this browser (IndexedDB): the Print service keeps its pieces here, on the shop PC. -->
+  <script>
+    window.cscStore = (function () {
+      function open() {
+        return new Promise(function (resolve, reject) {
+          var r = indexedDB.open('cscpro_local', 1);
+          r.onupgradeneeded = function () { r.result.createObjectStore('kv'); };
+          r.onsuccess = function () { resolve(r.result); };
+          r.onerror = function () { reject(r.error); };
+        });
+      }
+      function run(mode, fn) {
+        return open().then(function (db) {
+          return new Promise(function (resolve, reject) {
+            var t = db.transaction('kv', mode);
+            var q = fn(t.objectStore('kv'));
+            t.oncomplete = function () { resolve(q && q.result !== undefined ? q.result : null); };
+            t.onerror = function () { reject(t.error); };
+          });
+        });
+      }
+      return {
+        get: function (k) { return run('readonly', function (s) { return s.get(k); }); },
+        set: function (k, v) { return run('readwrite', function (s) { return s.put(v, k); }).then(function () { return true; }); },
+        del: function (k) { return run('readwrite', function (s) { return s.delete(k); }).then(function () { return true; }); }
+      };
+    })();
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

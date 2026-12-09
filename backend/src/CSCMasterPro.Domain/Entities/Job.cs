@@ -34,6 +34,12 @@ public class Job
     /// The applicant's mobile number (10 digits): given at step 1, typed on CAN registration, or
     /// read from e-Sevai (the CAN list or the service form); e-Sevai's number wins.
     public string? Mobile { get; set; }
+    /// The shop PC (Shop Agent) the application was started on, so the list can say which PC made it.
+    /// The name of this application's folder on the shop PC, given by the operator (Print: "Raja Kumar"); null: the automatic name.
+    public string? FolderLabel { get; set; }
+    public Guid? AgentId { get; set; }
+    /// That PC's name when it was started (shown if its key was deleted later).
+    public string? AgentName { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
     public List<JobStatusChange> History { get; set; } = [];

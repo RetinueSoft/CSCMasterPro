@@ -406,11 +406,13 @@ class UploadSlot {
 class Application {
   Application(this.id, this.serviceKey, this.serviceCode, this.serviceName, this.status, this.slots, this.requiredSlots,
       this.requiredUploaded, this.aadhaarMasked, this.fullAadhaarKnown, this.canNumber, this.folderPath, this.hasPortalForm,
-      [this.documentsCompleted = false, this.alreadyApplied = false, this.portalStage = 'None', this.mobile]);
+      [this.documentsCompleted = false, this.alreadyApplied = false, this.portalStage = 'None', this.mobile, this.folderName]);
   factory Application.fromJson(Map<String, dynamic> j) => Application(j['id'], j['serviceKey'], j['serviceCode'],
       j['serviceName'], j['status'], [for (final s in j['slots']) UploadSlot.fromJson(s)], j['requiredSlots'],
       j['requiredUploaded'], j['aadhaarMasked'], j['fullAadhaarKnown'] ?? false, j['canNumber'], j['folderPath'], j['hasPortalForm'] ?? false,
-      j['documentsCompleted'] ?? false, j['alreadyApplied'] ?? false, j['portalStage'] ?? 'None', j['mobile']);
+      j['documentsCompleted'] ?? false, j['alreadyApplied'] ?? false, j['portalStage'] ?? 'None', j['mobile'], j['folderName']);
+  /// The application's folder name ("2026-12-05_PRT_3f2a9c1d"): the same on the server and in the Shop Agent's folder.
+  final String? folderName;
   /// The applicant's mobile number (given at step 1, or the CAN's from e-Sevai).
   final String? mobile;
   /// How far it has got on e-Sevai (see portalStageLabel).
@@ -444,10 +446,12 @@ class Application {
 
 class ApplicationListItem {
   ApplicationListItem(this.id, this.serviceCode, this.serviceName, this.status, this.requiredSlots, this.requiredUploaded,
-      this.createdAt, [this.portalStage = 'None', this.applicantName, this.mobile]);
+      this.createdAt, [this.portalStage = 'None', this.applicantName, this.mobile, this.pcName]);
   factory ApplicationListItem.fromJson(Map<String, dynamic> j) => ApplicationListItem(j['id'], j['serviceCode'],
       j['serviceName'], j['status'], j['requiredSlots'], j['requiredUploaded'], DateTime.parse(j['createdAt']).toLocal(),
-      j['portalStage'] ?? 'None', j['applicantName'], j['mobile']);
+      j['portalStage'] ?? 'None', j['applicantName'], j['mobile'], j['pcName']);
+  /// The shop PC (agent key name) the application was started on.
+  final String? pcName;
   final String? mobile;
   /// How far it has got on e-Sevai (see portalStageLabel).
   final String portalStage;

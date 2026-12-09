@@ -25,11 +25,12 @@ double _px(double mm) => mm / 25.4 * _dpi;
 
 /// One placed picture on a sheet: the picture, where (mm from the top left of the paper) and how it fits.
 class _Placed {
-  _Placed(this.image, this.x, this.y, this.w, this.h, {this.cover = false, this.outline = false, this.turned = false});
+  _Placed(this.image, this.x, this.y, this.w, this.h, {this.cover = false, this.outline = false, this.turned = false, this.black = false});
   final ui.Image image;
   final double x, y, w, h;
   final bool cover; // fill the box, cutting what overflows (photos); false: the whole picture, centred
   final bool outline; // a thin cut line round it
+  final bool black; // the cut line is pure black, 1 px (photos); false: thin grey
   final bool turned; // the picture is turned a quarter clockwise inside the box (a portrait photo in a landscape cell)
 }
 
@@ -81,8 +82,8 @@ class PrintLayout {
         case 'card':
           final both = e.front != null && e.back != null;
           final parts = <_Placed>[];
-          if (e.front != null) parts.add(_Placed(await decode(e.front!), 0, 0, cardWidthMm, cardHeightMm, outline: true));
-          if (e.back != null) parts.add(_Placed(await decode(e.back!), both ? cardWidthMm + gap : 0, 0, cardWidthMm, cardHeightMm, outline: true));
+          if (e.front != null) parts.add(_Placed(await decode(e.front!), 0, 0, cardWidthMm, cardHeightMm));
+          if (e.back != null) parts.add(_Placed(await decode(e.back!), both ? cardWidthMm + gap : 0, 0, cardWidthMm, cardHeightMm));
           blocks.add(_Block(both ? cardWidthMm * 2 + gap : cardWidthMm, cardHeightMm, parts));
         default:
           final img = await decode(e.bytes!);
@@ -164,7 +165,7 @@ class PrintLayout {
       final image = await decode(bytes);
       for (var c = 0; c < qty; c++, n++) {
         placed.add(_Placed(image, left + (n % cols) * (cellW + colGap), margin + (n ~/ cols) * (cellH + rowGap), cellW, cellH,
-            cover: true, outline: true, turned: true));
+            cover: true, outline: true, turned: true, black: true));
       }
     }
     return (await _render([placed], pw, ph)).single;
@@ -207,12 +208,25 @@ class PrintLayout {
           canvas.drawImageRect(p.image, src, dst, paint);
         }
         if (p.outline) {
-          canvas.drawRect(
-              dst,
-              ui.Paint()
-                ..style = ui.PaintingStyle.stroke
-                ..strokeWidth = 1.5
-                ..color = const ui.Color(0xFF9E9E9E));
+          if (p.black) {
+            // Pure black, exactly 1 px: on whole pixels, not smoothed, so it prints sharp and not grey.
+            final line = ui.Rect.fromLTRB(
+                dst.left.roundToDouble() + 0.5, dst.top.roundToDouble() + 0.5, dst.right.roundToDouble() - 0.5, dst.bottom.roundToDouble() - 0.5);
+            canvas.drawRect(
+                line,
+                ui.Paint()
+                  ..style = ui.PaintingStyle.stroke
+                  ..strokeWidth = 1
+                  ..isAntiAlias = false
+                  ..color = const ui.Color(0xFF000000));
+          } else {
+            canvas.drawRect(
+                dst,
+                ui.Paint()
+                  ..style = ui.PaintingStyle.stroke
+                  ..strokeWidth = 1.5
+                  ..color = const ui.Color(0xFF9E9E9E));
+          }
         }
       }
       final image = await recorder.endRecording().toImage(width, height);

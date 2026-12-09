@@ -53,6 +53,9 @@ public static class ApplicationEndpoints
         // Step 1 done: the operator pressed Complete after all documents are uploaded.
         group.MapPost("/{id:guid}/documents/complete", async (Guid id, HttpContext http, ApplicationService s, CancellationToken ct) =>
             (await s.CompleteDocumentsAsync(id, http.User.UserId(), ct)).ToHttpResult());
+        // The folder name on the shop PC (Print: one folder per application, named by the operator).
+        group.MapPut("/{id:guid}/folder-name", async (Guid id, FolderNameRequest r, ApplicationService s, CancellationToken ct) =>
+            (await s.SetFolderNameAsync(id, r.Name, ct)).ToHttpResult());
         group.MapPut("/{id:guid}/mobile", async (Guid id, MobileRequest r, ApplicationService s, CancellationToken ct) =>
             (await s.SetMobileAsync(id, r.Mobile, ct)).ToHttpResult());
 

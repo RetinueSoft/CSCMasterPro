@@ -9,6 +9,7 @@ import '../../application/providers.dart';
 import '../../core_engine/models.dart';
 import '../../foundation/api_client.dart';
 import '../widgets/common.dart';
+import '../../foundation/local_store.dart';
 import '../../foundation/open_pdf.dart';
 import '../widgets/image_viewer.dart';
 import '../widgets/photo_crop.dart';
@@ -138,6 +139,7 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
     if (second != true || !mounted) return;
     try {
       await ref.read(applicationRepositoryProvider).deleteApplication(a.id);
+      await localDelete('print:${a.id}'); // what the Print service kept in this browser
       if (!mounted) return;
       showMessage(context, 'Application deleted.');
       Navigator.of(context).pop();

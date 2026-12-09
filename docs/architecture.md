@@ -206,3 +206,11 @@ them out on A4 or A3 sheets (`foundation/print_layout.dart`, 300 dpi) and prints
 - Documents: on a print page, Full / Half / Quarter page, one copy of each.
 - Cards and documents are put on print pages (Page 1, 2 ...), each with its paper (A4 / A3). Print buttons: all A4
   sheets, all A3 sheets, all 6x4 sheets. More scans can be added (e.g. the backs on another page).
+
+- Folder on the shop PC: a Print application has its own folder in the Shop Agent's images folder, named by the operator
+  (`Job.FolderLabel`, set with `PUT /api/applications/{id}/folder-name`; one name, one application). The browser sends
+  the prepared pieces and the printed sheets straight to the agent on this PC (`127.0.0.1:47821`, `POST /save`,
+  `POST /delete`: only the server's own page, only inside the images folder); they never go through the server.
+  The browser also keeps a copy (IndexedDB, `foundation/local_store.dart`) so the application reopens as it was left.
+- Which PC: every application records the Shop PC (agent key) it was started on (`Job.AgentId` / `AgentName`, from the
+  X-Agent-Id header); the Applications list shows its name.
