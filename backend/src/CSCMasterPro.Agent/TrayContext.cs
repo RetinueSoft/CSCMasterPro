@@ -31,7 +31,7 @@ public sealed class TrayContext : ApplicationContext, IAgentUi
         {
             Channel = "msedge",
             Headless = true,
-            HiddenIsOffscreen = true,
+            Windows = new WindowsBrowserWindows(),
             ProfileDir = Path.Combine(data, "robot-profile"),
             ModeFile = Path.Combine(data, "robot-mode.txt"),
         }, Microsoft.Extensions.Logging.Abstractions.NullLogger<PortalRobotService>.Instance);
@@ -41,7 +41,6 @@ public sealed class TrayContext : ApplicationContext, IAgentUi
             // Prepared pictures live in the images folder, so the agent's viewer may open them.
             TempDir = () => Path.Combine(_settings.Folder, "_robot-tmp"),
             PathAllowed = path => _store.IsInside(path),
-            AroundShow = WindowFront.AroundAsync,
         });
 
         _stateItem = new ToolStripMenuItem("Starting…") { Enabled = false };

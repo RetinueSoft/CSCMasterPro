@@ -24,10 +24,10 @@ public class PortalRobotOptions
     public string Channel { get; set; } = "msedge";
     /// Hidden browser: the operator only sees the CAPTCHA picture in our app.
     public bool Headless { get; set; } = true;
-    /// true (the Shop Agent): "hidden" is a real Edge window placed off-screen instead of a headless browser.
-    /// "Show browser window" then only moves that same window onto the screen, so the e-Sevai login is not lost
+    /// The Shop Agent: "hidden" is a real Edge window hidden at the Windows level (no taskbar button), not a
+    /// headless browser. "Show browser window" then only reveals the same window, so the e-Sevai login is kept
     /// (a new browser would need a new login: the portal's pages cannot be reloaded mid-flow).
-    public bool HiddenIsOffscreen { get; set; }
+    public IBrowserWindows? Windows { get; set; }
     /// Browser profile (keeps the portal session between runs). Under the data folder.
     public string ProfileDir { get; set; } = "data/robot-profile";
     /// Where the operator's Hidden / Visible choice is saved (survives restarts).
@@ -48,7 +48,6 @@ public sealed partial class PortalRobotService(IServiceScopeFactory? scopes, Por
     private IPlaywright? _playwright;
     private IBrowserContext? _context;
     private bool _contextVisible;
-    private bool _contextOffscreen;        // a real window parked off-screen (HiddenIsOffscreen), not headless
     private string? _userAgent;            // normal Edge user agent (without "Headless")
     private RobotStatus _status = new("", RobotState.NotStarted, "Not started.", DateTimeOffset.UtcNow);
     private byte[]? _captcha;
@@ -83,7 +82,6 @@ public sealed partial class PortalRobotService(IServiceScopeFactory? scopes, Por
         }
     }
     private bool? _hidden;
-    private const int OffscreenX = -32000, OffscreenY = -32000;
     private bool _windowShown;   // the operator opened the window with "Show browser window": keep it visible
 
     /// The portal's main window (Page may be a service form opened in a new window).
@@ -472,22 +470,12 @@ public sealed partial class PortalRobotService(IServiceScopeFactory? scopes, Por
                 await page.BringToFrontAsync();
                 return OperationResult<RobotStatus>.Success(_status);
             }
-            if (_contextOffscreen && _context is not null)
+            if (options.Windows is { } windows && _context is not null)
             {
-                // The same window, brought onto the screen: nothing is reloaded, the login stays.
-                var cdp = await _context.NewCDPSessionAsync(page);
-                var win = await cdp.SendAsync("Browser.getWindowForTarget");
-                var windowId = win!.Value.GetProperty("windowId").GetInt32();
-                await cdp.SendAsync("Browser.setWindowBounds", new Dictionary<string, object>
-                {
-                    ["windowId"] = windowId,
-                    ["bounds"] = new Dictionary<string, object> { ["left"] = 40, ["top"] = 20, ["width"] = 1366, ["height"] = 800, ["windowState"] = "normal" },
-                });
-                await cdp.DetachAsync();
+                // The same window, revealed: nothing is reloaded, the login stays.
+                windows.Reveal();
                 _contextVisible = true;
-                _contextOffscreen = false;
                 _windowShown = true;
-                await page.BringToFrontAsync();
                 var loggedIn = _status.State == RobotState.LoggedIn;
                 return OperationResult<RobotStatus>.Success(loggedIn
                     ? Set(portalKey, RobotState.LoggedIn, "The e-Sevai window is on the screen (look for it on the taskbar if it is hidden). You are still logged in.")
@@ -643,7 +631,13 @@ public sealed partial class PortalRobotService(IServiceScopeFactory? scopes, Por
 
     private async Task<IPage> PageAsync(bool headless)
     {
-        if (_context is not null && _contextVisible == !headless && (_contextOffscreen == (headless && options.HiddenIsOffscreen)))
+        if (_context is not null && options.Windows is { } windows && _contextVisible == headless)
+        {
+            // Same window, shown or hidden again (no new browser: the login is kept).
+            if (headless) windows.Hide(); else windows.Reveal();
+            _contextVisible = !headless;
+        }
+        if (_context is not null && _contextVisible == !headless)
         {
             // Always start from the main window (close a service window left open).
             if (Page is { IsClosed: false } other && other != _mainPage) await other.CloseAsync();
@@ -656,22 +650,25 @@ public sealed partial class PortalRobotService(IServiceScopeFactory? scopes, Por
         Directory.CreateDirectory(options.ProfileDir);
         var profile = Path.GetFullPath(options.ProfileDir);
 
-        var offscreen = headless && options.HiddenIsOffscreen;
+        // The Shop Agent hides a real window (see IBrowserWindows); otherwise "hidden" is a headless browser.
+        var windowed = options.Windows is not null;
         var launch = new BrowserTypeLaunchPersistentContextOptions
         {
             Channel = options.Channel,
-            Headless = headless && !offscreen,
-            ViewportSize = headless && !offscreen ? new ViewportSize { Width = 1366, Height = 768 } : ViewportSize.NoViewport,
+            Headless = headless && !windowed,
+            ViewportSize = headless && !windowed ? new ViewportSize { Width = 1366, Height = 768 } : ViewportSize.NoViewport,
             UserAgent = _userAgent,
-            Args = offscreen ? [$"--window-position={OffscreenX},{OffscreenY}", "--window-size=1366,800"] : null,
+            // Any flash while the window opens is off the screen; it is then hidden.
+            Args = windowed ? ["--window-position=-32000,-32000", "--window-size=1366,800"] : null,
         };
+        options.Windows?.BeforeLaunch();
         _context = await _playwright.Chromium.LaunchPersistentContextAsync(profile, launch);
+        options.Windows?.AfterLaunch(headless);
         _contextVisible = !headless;
-        _contextOffscreen = offscreen;
 
         // A hidden browser says "HeadlessChrome"; present the normal Edge user agent instead,
         // so the portal treats it like the browser the operator uses.
-        if (headless && !offscreen && _userAgent is null)
+        if (headless && !windowed && _userAgent is null)
         {
             var probe = _context.Pages.FirstOrDefault() ?? await _context.NewPageAsync();
             var ua = await probe.EvaluateAsync<string>("navigator.userAgent");

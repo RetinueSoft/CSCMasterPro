@@ -17,8 +17,6 @@ public class RobotHostOptions
     /// true: a checked picture is returned as bytes even when made from the agent's own files
     /// (the server and the robot are on the same PC: development without a separate agent).
     public bool PreviewInline { get; set; }
-    /// Wraps "show the browser window": the agent raises the window it opens to the front of the screen.
-    public Func<Func<Task>, Task>? AroundShow { get; set; }
 }
 
 /// The agent's side of the robot protocol: runs one <see cref="RobotCommand"/> with the local
@@ -97,10 +95,7 @@ public sealed class RobotCommandHost
         On<RobotPortalArg>(RobotCommands.Show, async (a, ct) =>
         {
             RequireBrowser();
-            OperationResult<RobotStatus>? shown = null;
-            Func<Task> open = async () => shown = await _robot.ShowBrowserAsync(a.PortalKey, ct);
-            if (_options.AroundShow is { } around) await around(open); else await open();
-            return shown;
+            return await _robot.ShowBrowserAsync(a.PortalKey, ct);
         });
         On<RobotOpenServiceArg>(RobotCommands.OpenService, async (a, ct) => await _robot.OpenServiceAsync(a.PortalKey, a.Code, a.Name, ct));
 
