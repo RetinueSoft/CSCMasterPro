@@ -23,8 +23,11 @@ public static class ServiceCatalog
     public const string Pensions = "Pension schemes";
     public const string Education = "Education";
     public const string BirthDeath = "Birth & death";
+    public const string Printing = "Printing";
+    /// Services done on this PC only (no portal): the print services.
+    public const string NoPortal = "none";
 
-    public static readonly IReadOnlyList<string> Categories = [Certificates, Pensions, Education, BirthDeath];
+    public static readonly IReadOnlyList<string> Categories = [Certificates, Pensions, Education, BirthDeath, Printing];
 
     private static readonly IReadOnlyList<AnswerOption> YesNo = [new("yes", "Yes"), new("no", "No")];
 
@@ -39,6 +42,11 @@ public static class ServiceCatalog
     private static DocumentRequirement AgeProof => new("age_proof", "Age proof", "Birth certificate, school TC or 10th mark sheet");
     private static DocumentRequirement BankPassbook => new("bank_passbook", "Bank passbook (first page)", "For the pension amount");
     private static DocumentRequirement IncomeDeclaration => new("income_declaration", "Income declaration / income certificate", Whose: O.Family);
+
+    /// The print service: pictures are scanned or picked in the app, cropped and turned, and laid out on
+    /// sheets (A4 / A3) to print. No questions or documents: the pictures are not kept.
+    private static ServiceDefinition Print(string code, string name, string description) =>
+        new(code, code, name, Printing, NoPortal, description, null, 0, null, [], [], Verified: true);
 
     private static ServiceDefinition Rev(
         string code, string name, string category, decimal serviceCharge, string description,
@@ -323,6 +331,11 @@ public static class ServiceCatalog
                 new("children_birth_certificates", "Birth certificates", Whose: O.Children),
                 SelfDeclaration("no male child", O.Parents),
             ]),
+
+        // Printing (this PC only)
+        Print("PRT", "Print",
+            "Print cards, photos and documents from a scan or picture on A4 or A3 sheets. Each card's front and back "
+            + "(same card number) are merged side by side at real size; photos and documents are printed separately."),
     ];
 
     public static ServiceDefinition? Find(string key) => All.FirstOrDefault(s => s.Key == key);
@@ -333,7 +346,7 @@ public static class ServiceCatalog
     {
         foreach (var s in All)
         {
-            if (!PortalCatalog.IsKnown(s.PortalKey)) yield return $"{s.Key}: unknown portal {s.PortalKey}";
+            if (s.PortalKey != NoPortal && !PortalCatalog.IsKnown(s.PortalKey)) yield return $"{s.Key}: unknown portal {s.PortalKey}";
             if (!Categories.Contains(s.Category)) yield return $"{s.Key}: unknown category";
             var rules = ServiceContentRules.Normalize(s.Questions, s.Documents);
             foreach (var (where, error) in rules.Errors) yield return $"{s.Key} {where}: {error}";

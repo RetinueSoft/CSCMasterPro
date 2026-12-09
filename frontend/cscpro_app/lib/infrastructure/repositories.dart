@@ -203,6 +203,13 @@ class ApplicationRepository {
           options: Options(receiveTimeout: const Duration(minutes: 3))),
       (data) => Application.fromJson(data));
 
+  /// Print services: the pieces cut out of the scanned page and turned, as pictures (nothing is saved).
+  Future<List<Uint8List>> cutScanPieces(String id, String fileName, Uint8List bytes, List<Map<String, dynamic>> pieces) => _api.call(
+      (d) => d.post('/api/applications/$id/scan-page/cut',
+          data: FormData.fromMap({'file': MultipartFile.fromBytes(bytes, filename: fileName), 'pieces': jsonEncode(pieces)}),
+          options: Options(receiveTimeout: const Duration(minutes: 3))),
+      (data) => [for (final p in data['pieces'] as List) base64Decode(p as String)]);
+
   /// Upload through the Shop Agent: the file dialog opens on the shop PC and the image
   /// stays there. Waits while the operator picks the file (up to 5 minutes).
   Future<Application> uploadViaAgent(String id, UploadSlot slot) => _api.call(

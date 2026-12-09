@@ -32,7 +32,24 @@ class ScanPiece {
 /// operator moves or resizes them (or draws a new one), turns a piece upright and says which
 /// document each piece is. Save (after a check) returns the pieces kept.
 class ScanSplitDialog extends StatefulWidget {
-  const ScanSplitDialog({super.key, required this.bytes, required this.boxes, required this.slots});
+  const ScanSplitDialog({
+    super.key,
+    required this.bytes,
+    required this.boxes,
+    required this.slots,
+    this.title = 'Separate the scanned page',
+    this.saveLabel = 'Save pieces',
+    this.kept = 'saved',
+    this.alreadyAdded = const {},
+    this.addedPictures = const [],
+  });
+  /// The pieces added from earlier scans (label and picture), shown above the list so it is clear which card is which.
+  final List<(String, Uint8List)> addedPictures;
+  /// Slots (documentKey|side) that already hold a piece from an earlier scan: shown in the list.
+  final Set<String> alreadyAdded;
+  final String title;
+  final String saveLabel;
+  final String kept; // 'saved' or 'used' (shown in the counts)
   final Uint8List bytes;
   final List<Rect> boxes;
   final List<UploadSlot> slots;
@@ -86,7 +103,7 @@ class _ScanSplitDialogState extends State<ScanSplitDialog> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: const Text('Save these pieces?'),
+        title: Text(widget.kept == 'saved' ? 'Save these pieces?' : 'Use these pieces?'),
         content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           for (final p in kept)
             Padding(
@@ -100,14 +117,14 @@ class _ScanSplitDialogState extends State<ScanSplitDialog> {
           if (_pieces.length > kept.length)
             Padding(
               padding: const EdgeInsets.only(top: 8),
-              child: Text('${_pieces.length - kept.length} piece(s) with no document are not saved.', style: const TextStyle(fontSize: 12)),
+              child: Text('${_pieces.length - kept.length} piece(s) with no document are not ${widget.kept}.', style: const TextStyle(fontSize: 12)),
             ),
           const SizedBox(height: 8),
-          const Text('Each piece is saved in its document and read like a normal upload.', style: TextStyle(fontSize: 12)),
+          if (widget.kept == 'saved') const Text('Each piece is saved in its document and read like a normal upload.', style: TextStyle(fontSize: 12)),
         ]),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Back')),
-          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Save')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: Text(widget.kept == 'saved' ? 'Save' : 'Use')),
         ],
       ),
     );
@@ -129,7 +146,7 @@ class _ScanSplitDialogState extends State<ScanSplitDialog> {
         height: size.height * 0.92,
         child: Column(children: [
           ListTile(
-            title: const Text('Separate the scanned page'),
+            title: Text(widget.title),
             subtitle: const Text('The boxes were found on the page. Drag a box to move it, drag its corners to resize, '
                 'or drag on the page to draw a new one. Then say what each piece is.'),
             trailing: IconButton(icon: const Icon(Icons.close), onPressed: () => Navigator.pop(context)),
@@ -141,7 +158,13 @@ class _ScanSplitDialogState extends State<ScanSplitDialog> {
                 : Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                     Expanded(flex: 3, child: Padding(padding: const EdgeInsets.all(12), child: _page())),
                     const VerticalDivider(width: 1),
-                    SizedBox(width: 380, child: _list(twice)),
+                    SizedBox(
+                      width: 380,
+                      child: Column(children: [
+                        if (widget.addedPictures.isNotEmpty) _added(),
+                        Expanded(child: _list(twice)),
+                      ]),
+                    ),
                   ]),
           ),
           const Divider(height: 1),
@@ -154,13 +177,13 @@ class _ScanSplitDialogState extends State<ScanSplitDialog> {
                       style: TextStyle(color: Theme.of(context).colorScheme.error, fontSize: 12)),
                 )
               else
-                Expanded(child: Text('${kept.length} of ${_pieces.length} piece(s) will be saved.', style: const TextStyle(fontSize: 12))),
+                Expanded(child: Text('${kept.length} of ${_pieces.length} piece(s) will be ${widget.kept}.', style: const TextStyle(fontSize: 12))),
               TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
               const SizedBox(width: 8),
               FilledButton.icon(
                 onPressed: kept.isEmpty || twice.isNotEmpty ? null : _save,
                 icon: const Icon(Icons.save_outlined),
-                label: const Text('Save pieces'),
+                label: Text(widget.saveLabel),
               ),
             ]),
           ),
@@ -259,6 +282,47 @@ class _ScanSplitDialogState extends State<ScanSplitDialog> {
     );
   }
 
+  /// What was added from earlier scans, with its picture: Card 1 - Front is this one, and so on.
+  Widget _added() {
+    final theme = Theme.of(context);
+    return Container(
+      color: theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+      padding: const EdgeInsets.all(8),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('Already added (earlier scans)', style: theme.textTheme.labelMedium),
+        const SizedBox(height: 6),
+        SizedBox(
+          height: 92,
+          child: ListView(scrollDirection: Axis.horizontal, children: [
+            for (final (label, bytes) in widget.addedPictures)
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Column(children: [
+                  Container(
+                    width: 96,
+                    height: 66,
+                    decoration: BoxDecoration(border: Border.all(color: theme.dividerColor), color: Colors.white),
+                    child: Image.memory(bytes, fit: BoxFit.contain),
+                  ),
+                  SizedBox(width: 96, child: Text(label, style: const TextStyle(fontSize: 11), overflow: TextOverflow.ellipsis, textAlign: TextAlign.center)),
+                ]),
+              ),
+          ]),
+        ),
+      ]),
+    );
+  }
+
+  /// A list entry: the slot, and who already has it (another piece here, or an earlier scan), so it is
+  /// clear which card or photo is already taken.
+  String _optionLabel(UploadSlot s, int piece) {
+    final label = _slotLabel(s);
+    final other = _pieces.indexed.where((e) => e.$2.slot == s && e.$1 != piece).map((e) => e.$1 + 1).firstOrNull;
+    if (other != null) return '$label  -  already piece $other';
+    if (widget.alreadyAdded.contains('${s.documentKey}|${s.side}')) return '$label  -  already added (replaces)';
+    return '$label${s.upload != null ? ' (replace)' : ''}';
+  }
+
   /// The pieces: a preview (as it will be saved), what it is, turn and remove.
   Widget _list(Set<UploadSlot?> twice) {
     if (_pieces.isEmpty) {
@@ -294,8 +358,8 @@ class _ScanSplitDialogState extends State<ScanSplitDialog> {
                   value: p.slot == null ? 'none' : '${widget.slots.indexOf(p.slot!)}',
                   errorText: twice.contains(p.slot) && p.slot != null ? 'Used twice' : null,
                   items: [
-                    const SelectItem('none', 'Not saved'),
-                    for (final (n, s) in widget.slots.indexed) SelectItem('$n', '${_slotLabel(s)}${s.upload != null ? ' (replace)' : ''}'),
+                    SelectItem('none', widget.kept == 'saved' ? 'Not saved' : 'Not used'),
+                    for (final (n, s) in widget.slots.indexed) SelectItem('$n', _optionLabel(s, i)),
                   ],
                   onChanged: (v) => _change(() => p.slot = v == null || v == 'none' ? null : widget.slots[int.parse(v)]),
                 ),

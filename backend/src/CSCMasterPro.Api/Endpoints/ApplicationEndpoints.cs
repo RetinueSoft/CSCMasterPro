@@ -78,6 +78,23 @@ public static class ApplicationEndpoints
             return (await s.SplitAsync(id, memory.ToArray(), list ?? [], http.User.UserId(), ct)).ToHttpResult();
         }).DisableAntiforgery();
 
+        // Print services: the pieces cut out and turned, sent back as pictures to lay out and print (not stored).
+        group.MapPost("/{id:guid}/scan-page/cut", async (
+            Guid id, IFormFile file, [Microsoft.AspNetCore.Mvc.FromForm] string pieces, ScanPageService s, CancellationToken ct) =>
+        {
+            if (file.Length > DocumentIntakeService.MaxBytes)
+                return Results.BadRequest(new { error = "The file is larger than 15 MB." });
+            List<PagePiece>? list;
+            try { list = System.Text.Json.JsonSerializer.Deserialize<List<PagePiece>>(pieces, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web) { Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } }); }
+            catch (System.Text.Json.JsonException) { return Results.BadRequest(new { error = "The pieces could not be read." }); }
+            using var memory = new MemoryStream();
+            await file.CopyToAsync(memory, ct);
+            var cut = s.CutForPrint(memory.ToArray(), list ?? []);
+            return cut.Status == ResultStatus.Success
+                ? Results.Ok(new { pieces = cut.Value!.Select(Convert.ToBase64String) })
+                : cut.ToHttpResult();
+        }).DisableAntiforgery();
+
         group.MapDelete("/{id:guid}/documents/{documentKey}/{side}", async (
             Guid id, string documentKey, DocumentSide side, ApplicationService s, CancellationToken ct) =>
             (await s.RemoveAsync(id, documentKey, side, ct)).ToHttpResult());

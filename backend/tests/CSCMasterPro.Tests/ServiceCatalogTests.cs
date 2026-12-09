@@ -34,7 +34,7 @@ public class ServiceCatalogTests : IDisposable
         [
             "REV-101", "REV-102", "REV-103", "REV-104", "REV-105", "REV-108", "REV-109", "REV-115", "REV-114",
             "REV-116", "REV-120", "REV-201", "TNE-501", "COC-101", "COC-102", "REV-202", "REV-203", "REV-204",
-            "REV-111", "REV-113", "REV-117", "REV-118", "REV-119",
+            "REV-111", "REV-113", "REV-117", "REV-118", "REV-119", "PRT",
         ];
         Assert.Equal(expected, (await services.ListActiveAsync(default)).Select(s => s.Code).ToArray());
     }

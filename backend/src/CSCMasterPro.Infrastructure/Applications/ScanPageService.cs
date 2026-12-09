@@ -166,6 +166,16 @@ public class ScanPageService(ApplicationService applications)
         return last ?? await applications.GetAsync(applicationId, ct);
     }
 
+    /// Pieces cut out and turned, as pictures to print (nothing is stored). The same cutting as a split.
+    public OperationResult<List<byte[]>> CutForPrint(byte[] page, IReadOnlyList<PagePiece> pieces)
+    {
+        if (pieces.Count == 0) return OperationResult<List<byte[]>>.Invalid("Pick at least one piece.");
+        if (pieces.Count > MaxPieces) return OperationResult<List<byte[]>>.Invalid("Too many pieces on one page.");
+        using var bitmap = ImageTools.Load(page);
+        if (bitmap is null) return OperationResult<List<byte[]>>.Invalid("This file is not a picture. Scan the page as JPG or PNG.");
+        return OperationResult<List<byte[]>>.Success([.. pieces.Select(p => Cut(bitmap, p))]);
+    }
+
     private static T Using<T>(SKBitmap bitmap, Func<SKBitmap, T> use)
     {
         using (bitmap) return use(bitmap);

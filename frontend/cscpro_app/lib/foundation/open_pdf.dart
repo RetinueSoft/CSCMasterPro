@@ -27,3 +27,22 @@ void printImage(Uint8List png) {
   final page = _Blob([html.toJS].toJS, {'type': 'text/html'}.jsify() as JSObject);
   _windowOpen(_createObjectUrl(page), '_blank');
 }
+
+/// Opens sheet pictures (one per page, in order) in a new tab and the browser's Print, with the paper
+/// size set so each picture fills one page.
+void printSheets(List<Uint8List> pages, String paper) {
+  final urls = [
+    for (final png in pages) _createObjectUrl(_Blob([png.toJS].toJS, {'type': 'image/png'}.jsify() as JSObject)),
+  ];
+  final imgs = urls.map((u) => '<img src="$u" onload="loaded()">').join();
+  final html = '<html><head><title>Print sheet</title><style>'
+      '@page { size: $paper portrait; margin: 0 }'
+      'html, body { margin: 0; padding: 0 }'
+      'img { display: block; width: 100%; page-break-after: always; break-after: page }'
+      'img:last-child { page-break-after: auto; break-after: auto }'
+      '</style></head><body>$imgs'
+      '<script>var n=${urls.length};function loaded(){if(--n===0)setTimeout(function(){window.print()},300)}</script>'
+      '</body></html>';
+  final page = _Blob([html.toJS].toJS, {'type': 'text/html'}.jsify() as JSObject);
+  _windowOpen(_createObjectUrl(page), '_blank');
+}

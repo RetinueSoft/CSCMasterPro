@@ -189,3 +189,18 @@ backend/src/
 
 Same rules as the sibling projects: business logic only in Infrastructure services,
 endpoints only map `OperationResult` to HTTP status codes.
+
+
+## Print service (PRT)
+
+One service, category "Printing", portal key `none` (no e-Sevai). An application of it opens the print panel
+(`print_card_panel.dart`) instead of the e-Sevai steps. One upload for everything: the operator picks a scan or
+picture; the app finds the pieces (`scan-page/find`), the operator crops, turns and straightens them in the same
+split dialog and says what each piece is: "Card n - Front", "Card n - Back", "Photo" or "Document". The server cuts
+them for this request only (`scan-page/cut`, `ScanPageService.CutForPrint`: nothing is stored) and the browser lays
+them out on A4 or A3 sheets (`foundation/print_layout.dart`, 300 dpi) and prints them (`printSheets`).
+
+- Cards: the front and back with the same card number are merged side by side at 85.6 x 54 mm, thin cut lines, one pair per row.
+- Photos: separate sheets; size (35x45 mm, 2x2 in, 25x35, 20x25), copies, grid with cut lines, trimmed not stretched.
+- Documents: separate sheets; 1, 2 or 4 to a page, copies.
+- Each group has its own Print button. More scans can be added (e.g. the backs on another page).
