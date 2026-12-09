@@ -143,6 +143,30 @@ class PrintLayout {
     return _render(sheets, pw, ph);
   }
 
+  /// One card as one picture, without a page: the front and back side by side at real size (300 dpi), no border and
+  /// no paper around them. Either side may be missing.
+  static Future<Uint8List> cardImage(Uint8List? front, Uint8List? back) async {
+    final w = _px(cardWidthMm).round(), h = _px(cardHeightMm).round(), gap = _px(4).round();
+    final both = front != null && back != null;
+    final width = both ? w * 2 + gap : w;
+    final recorder = ui.PictureRecorder();
+    final canvas = ui.Canvas(recorder, ui.Rect.fromLTWH(0, 0, width.toDouble(), h.toDouble()));
+    canvas.drawRect(ui.Rect.fromLTWH(0, 0, width.toDouble(), h.toDouble()), ui.Paint()..color = const ui.Color(0xFFFFFFFF));
+    final paint = ui.Paint()..filterQuality = ui.FilterQuality.high;
+    var x = 0.0;
+    for (final side in [front, back]) {
+      if (side == null) continue;
+      final image = await decode(side);
+      canvas.drawImageRect(image, ui.Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+          ui.Rect.fromLTWH(x, 0, w.toDouble(), h.toDouble()), paint);
+      x += w + gap;
+    }
+    final out = await recorder.endRecording().toImage(width, h);
+    final data = await out.toByteData(format: ui.ImageByteFormat.png);
+    out.dispose();
+    return data!.buffer.asUint8List();
+  }
+
   /// Most photos on one 4 x 6 inch sheet (2 across, 4 down).
   static const photosPerSheet = 8;
 

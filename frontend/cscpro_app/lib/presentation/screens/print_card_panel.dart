@@ -13,6 +13,7 @@ import '../../foundation/local_store.dart';
 import '../../foundation/open_pdf.dart';
 import '../../foundation/print_layout.dart';
 import '../widgets/common.dart';
+import '../widgets/file_save_dialog.dart';
 import '../widgets/piece_edit_dialog.dart';
 import '../widgets/scan_split_dialog.dart';
 import '../widgets/stage_chip.dart';
@@ -703,6 +704,33 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
     await _refresh(pages: _isPhoto(key) ? {} : {item.page}, photos: _isPhoto(key) ? {item.page} : {});
   }
 
+  /// Writes a finished file into the application's folder on this PC (the Shop Agent on this PC only).
+  Future<bool> _writeFile(String name, Uint8List jpeg) async {
+    final folder = widget.application.folderName;
+    final agent = await LocalAgent.find();
+    if (agent == null || folder == null) return false;
+    return agent.savePicture(folder, name, jpeg);
+  }
+
+  /// "Save as a file": one card (front and back merged), one photo or one document, on its own with no page layout,
+  /// made smaller to a chosen file size (like a chat app does); the preview is checked before it is saved.
+  Future<void> _saveAsFile(String title, Future<Uint8List> Function() picture, String baseName) async {
+    final bytes = await picture();
+    final agent = await LocalAgent.find();
+    if (!mounted) return;
+    final saved = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => FileSaveDialog(title: title, picture: bytes, baseName: baseName, saveToFolder: agent == null ? null : _writeFile),
+    );
+    if (saved == true && mounted) showMessage(context, "Saved in this application's folder.");
+  }
+
+  Widget _saveButton(String title, Future<Uint8List> Function() picture, String baseName) => InkWell(
+        onTap: () => _saveAsFile(title, picture, baseName),
+        child: const Tooltip(message: 'Save as a file (choose the file size)', child: Padding(padding: EdgeInsets.all(2), child: Icon(Icons.save_alt, size: 17))),
+      );
+
   Widget _removeButton(String key) => InkWell(
         onTap: () => _remove(key),
         child: const Tooltip(message: 'Remove', child: Padding(padding: EdgeInsets.all(2), child: Icon(Icons.close, size: 16))),
@@ -775,7 +803,15 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
         );
     return _surface(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        _tileTitle(theme, 'Card $n', Text('Front & Back', style: theme.textTheme.bodySmall)),
+        _tileTitle(
+          theme,
+          'Card $n',
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            Text('Front & Back', style: theme.textTheme.bodySmall),
+            const SizedBox(width: 6),
+            _saveButton('Card $n (front and back)', () => PrintLayout.cardImage(_items[front]?.bytes, _items[back]?.bytes), 'card-$n'),
+          ]),
+        ),
         const SizedBox(height: 8),
         _panel(child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [side(front, 'Front'), const SizedBox(width: 8), side(back, 'Back')])),
         const Divider(height: 20),
@@ -798,6 +834,7 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
           Row(mainAxisSize: MainAxisSize.min, children: [
             if (photo) Text('4×6 in · 35×45 mm', style: theme.textTheme.bodySmall),
             const SizedBox(width: 6),
+            _saveButton(e.value.label, () async => e.value.bytes, _stem(e.key)),
             _removeButton(e.key),
           ]),
         ),

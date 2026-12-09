@@ -214,3 +214,8 @@ them out on A4 or A3 sheets (`foundation/print_layout.dart`, 300 dpi) and prints
   The browser also keeps a copy (IndexedDB, `foundation/local_store.dart`) so the application reopens as it was left.
 - Which PC: every application records the Shop PC (agent key) it was started on (`Job.AgentId` / `AgentName`, from the
   X-Agent-Id header); the Applications list shows its name.
+- Save as a file: each Card (front and back merged, real size, no page), Photo and Document tile has a save button.
+  It opens a preview of the picture made smaller as a JPEG to a chosen file size (50 KB ... 2 MB or typed; the quality is
+  lowered first, never below 0.5, then the picture is made smaller, like a chat app), so the operator can zoom and
+  check it is readable, then saves it in the application's folder on this PC (agent `/save`) or downloads it. Done in the
+  browser (`web/index.html` cscImage, `foundation/image_compress.dart`, `widgets/file_save_dialog.dart`).
