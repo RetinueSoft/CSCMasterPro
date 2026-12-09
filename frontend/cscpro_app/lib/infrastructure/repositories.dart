@@ -173,6 +173,10 @@ class ApplicationRepository {
   Future<Application> completeDocuments(String id) => _api.call(
       (d) => d.post('/api/applications/$id/documents/complete'), (data) => Application.fromJson(data));
 
+  /// The applicant's mobile number, given or corrected by the operator.
+  Future<Application> setMobile(String id, String mobile) => _api.call(
+      (d) => d.put('/api/applications/$id/mobile', data: {'mobile': mobile}), (data) => Application.fromJson(data));
+
   /// The operator pressed "Pay by Cash on e-Sevai": e-Sevai's message and its result page (PNG) to print.
   Future<(String, Uint8List)> payOnEsevai(String id) => _api.call(
       (d) => d.post('/api/applications/$id/portal-documents/pay', options: Options(receiveTimeout: const Duration(minutes: 3))),
@@ -401,8 +405,29 @@ class AgentRepository {
 
   Future<AgentStatus> status() => _api.call((d) => d.get('/api/agent/status'), (data) => AgentStatus.fromJson(data));
 
-  /// A new key for the agent, shown once (admin).
+  /// Every shop PC's agent of this shop (each has its own key, folder and robot).
+  Future<List<AgentSummary>> agents() =>
+      _api.call((d) => d.get('/api/agent/agents'), (data) => [for (final a in data as List) AgentSummary.fromJson(a)]);
+
+  /// A key of its own for one more shop PC, shown once (admin): the installer key is address + this key.
+  Future<String> createAgent(String name) =>
+      _api.call((d) => d.post('/api/agent/agents', data: {'name': name}), (data) => data['key'] as String);
+
+  Future<void> renameAgent(String id, String name) =>
+      _api.call((d) => d.put('/api/agent/agents/$id', data: {'name': name}), (_) {});
+
+  /// This PC's key stops working at once (admin); the other PCs are not touched.
+  Future<void> revokeAgent(String id) => _api.call((d) => d.delete('/api/agent/agents/$id'), (_) {});
+
+  /// Removes a revoked PC's key for good (admin).
+  Future<void> deleteAgent(String id) => _api.call((d) => d.delete('/api/agent/agents/$id/permanent'), (_) {});
+
+  /// A new shared key for all PCs, shown once (admin).
   Future<String> createKey() => _api.call((d) => d.post('/api/agent/key'), (data) => data['key'] as String);
+
+  /// The images folder of one shop PC (saved on that PC's own agent, so it must be online).
+  Future<void> setAgentFolder(String id, String folder) =>
+      _api.call((d) => d.put('/api/agent/agents/$id/folder', data: {'folder': folder}), (_) {});
 
   Future<AgentStatus> setFolder(String folder) =>
       _api.call((d) => d.put('/api/agent/folder', data: {'folder': folder}), (data) => AgentStatus.fromJson(data));

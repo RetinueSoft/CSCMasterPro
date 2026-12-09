@@ -1,3 +1,4 @@
+using CSCMasterPro.Infrastructure.Robots;
 using System.Text.Json;
 using CSCMasterPro.Domain.Common;
 using CSCMasterPro.Domain.Dtos;
@@ -55,7 +56,7 @@ public class ApplicationService(
                 .SelectMany(s => s.Upload!.Fields).FirstOrDefault(f => f.Key == CanonicalKeys.NameEn)?.Value;
             list.Add(new ApplicationListItem(j.Id, service?.Code ?? j.ServiceTypeKey, service?.Name ?? j.ServiceTypeKey, j.Status,
                 slots.Count(NeededNow), slots.Count(s => NeededNow(s) && s.Upload is not null), j.CreatedAt, j.UpdatedAt,
-                j.PortalStage, name));
+                j.PortalStage, name, j.Mobile));
         }
         return list;
     }
@@ -76,7 +77,7 @@ public class ApplicationService(
             aadhaarDocs.Any(d => d.DocumentNumberEncrypted is not null), job.CanNumber,
             job.Documents.Count > 0 || Directory.Exists(folder.PathFor(job)) ? folder.PathFor(job) : null,
             service is not null && PortalFormMaps.ServiceForms.ContainsKey(service.Code),
-            job.DocumentsCompletedAt is not null, job.AlreadyApplied, job.PortalStage));
+            job.DocumentsCompletedAt is not null, job.AlreadyApplied, job.PortalStage, job.Mobile));
     }
 
     /// The operator pressed Complete on the documents step: every required start document is
@@ -188,7 +189,7 @@ public class ApplicationService(
         {
             Id = Guid.NewGuid(), Type = read.Type, OriginalFileName = read.FileName ?? Path.GetFileName(read.Path),
             ContentType = read.ContentType ?? "application/octet-stream", StoredFileName = "", LocalPath = read.Path,
-            DocumentNumberMasked = read.Masked,
+            DocumentNumberMasked = read.Masked, AgentId = agent.Status.Id,   // the PC that keeps the image
             DocumentNumberEncrypted = aadhaar is not null ? store.ProtectAadhaar(aadhaar) : null,
             AadhaarHash = aadhaar is not null ? store.AadhaarLookupCode(aadhaar) : null,
             UploadedAt = now, UploadedBy = userId,
@@ -217,6 +218,8 @@ public class ApplicationService(
         if (doc is null || stored is null) return OperationResult.NotFound("Upload not found.");
         if (stored.LocalPath is null) return OperationResult.Invalid("This file is kept on the server; use View.");
         if (agent is null || !agent.Status.Online) return OperationResult.Invalid(AgentOffline);
+        if (stored.AgentId is { } owner && owner != agent.Status.Id)
+            return OperationResult.Invalid($"This image is kept on another shop PC ({agent.ForAgent(owner).Status.Label ?? "its agent is offline"}). Open the application on that PC to view it.");
         var read = await ReadsAsync(id, doc.DocumentKey, ct) && !DocumentIntakeService.IsPdf(stored.LocalPath, stored.ContentType);
         await agent.ViewAsync(new AgentViewRequest(id, jobDocumentId, stored.LocalPath, stored.OriginalFileName, ExpectedCard(doc.DocumentKey), read), ct);
         return OperationResult.Success();
@@ -262,12 +265,16 @@ public class ApplicationService(
         if (job is null) return OperationResult<ApplicationDto>.NotFound("Application not found.");
         var doc = job.Documents.FirstOrDefault(d => d.DocumentKey == documentKey && d.Side == side);
         if (doc is null) return OperationResult<ApplicationDto>.NotFound("Nothing uploaded in this slot.");
-        var localPath = (await db.CustomerDocuments.FirstOrDefaultAsync(c => c.Id == doc.CustomerDocumentId, ct))?.LocalPath;
+        var storedDoc = await db.CustomerDocuments.FirstOrDefaultAsync(c => c.Id == doc.CustomerDocumentId, ct);
+        var localPath = storedDoc?.LocalPath;
+        var owner = storedDoc?.AgentId;
         await RemoveFileAsync(doc, ct);
         folder.Delete(job, documentKey, side);
         // Kept on the shop PC: the agent deletes it (when not connected, the file stays there).
-        if (localPath is not null && agent is { Status.Online: true })
-            try { await agent.DeleteAsync(localPath, ct); } catch (Exception) when (!ct.IsCancellationRequested) { }
+        // The owning PC's agent deletes it, never another PC's.
+        var keeper = owner is { } o ? agent?.ForAgent(o) : agent;
+        if (localPath is not null && keeper is { Status.Online: true })
+            try { await keeper.DeleteAsync(localPath, ct); } catch (Exception) when (!ct.IsCancellationRequested) { }
         job.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
         await UpdateStatusAsync(job, ct);
@@ -459,6 +466,8 @@ public class ApplicationService(
         var values = new Dictionary<string, string>();
         foreach (var f in fields.Where(f => f.Source == FieldSource.Operator).Concat(fields))
             if (!string.IsNullOrWhiteSpace(f.Value)) values.TryAdd(f.Key, f.Value);
+        // The application's mobile number (given at step 1 or read from e-Sevai) comes first.
+        if (job.Mobile is not null) values[CanonicalKeys.Mobile] = job.Mobile;
         // The answers to the service's questions, as "answer.<question key>".
         foreach (var (key, answer) in Answers(job)) values[$"answer.{key}"] = answer;
 
@@ -499,20 +508,22 @@ public class ApplicationService(
         return OperationResult<string>.Success(number);
     }
 
-    /// The file of one upload, wherever it is kept: the encrypted copy on the server, the
-    /// Shop Agent's folder on this PC, or the application's plain folder. For the portal upload.
-    public async Task<(byte[] Content, string FileName)?> FileForPortalAsync(Guid id, Guid jobDocumentId, CancellationToken ct)
+    /// The file of one upload for the portal robot, wherever it is kept. A picture the Shop Agent keeps on the
+    /// shop PC is returned as its PATH only (the agent reads and prepares it there; the image never comes
+    /// to the server). A copy the server keeps itself (encrypted, or the application's own folder) is
+    /// returned with its bytes, which are sent to the shop PC for the upload.
+    public async Task<RobotFile?> FileForPortalAsync(Guid id, Guid jobDocumentId, CancellationToken ct)
     {
         var doc = await db.JobDocuments.FirstOrDefaultAsync(d => d.Id == jobDocumentId && d.JobId == id, ct);
         if (doc is null) return null;
         var stored = await db.CustomerDocuments.FirstOrDefaultAsync(c => c.Id == doc.CustomerDocumentId, ct);
         if (stored is { StoredFileName.Length: > 0 } && await store.ReadFileAsync(stored.StoredFileName, ct) is { } server)
-            return (server, stored.OriginalFileName);
-        if (stored?.LocalPath is { } local && File.Exists(local))
-            return (await File.ReadAllBytesAsync(local, ct), Path.GetFileName(local));
+            return new RobotFile(null, server, stored.OriginalFileName);
+        if (stored?.LocalPath is { Length: > 0 } local)
+            return new RobotFile(local, null, Path.GetFileName(local));
         var job = await db.Jobs.FirstAsync(j => j.Id == id, ct);
         return await folder.ReadAsync(job, doc.DocumentKey, doc.Side, ct) is { } copy
-            ? (copy.Content, stored?.OriginalFileName ?? doc.DocumentKey)
+            ? new RobotFile(null, copy.Content, stored?.OriginalFileName ?? doc.DocumentKey)
             : null;
     }
 
@@ -553,6 +564,40 @@ public class ApplicationService(
         if (job is null || job.Status >= to || job.Status == JobStatus.Cancelled) return;
         db.JobStatusChanges.Add(new JobStatusChange { Id = Guid.NewGuid(), JobId = job.Id, From = job.Status, To = to, At = DateTimeOffset.UtcNow });
         job.Status = to;
+        job.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+    }
+
+    /// A 10-digit Indian mobile number (spaces, +91 and a leading 0 allowed), or null.
+    public static string? CleanMobile(string? text)
+    {
+        var digits = new string((text ?? "").Where(char.IsAsciiDigit).ToArray());
+        if (digits.Length == 12 && digits.StartsWith("91")) digits = digits[2..];
+        if (digits.Length == 11 && digits.StartsWith('0')) digits = digits[1..];
+        return digits.Length == 10 && digits[0] >= '6' ? digits : null;
+    }
+
+    /// The operator gives or corrects the applicant's mobile number.
+    public async Task<OperationResult<ApplicationDto>> SetMobileAsync(Guid id, string? mobile, CancellationToken ct)
+    {
+        var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == id, ct);
+        if (job is null) return OperationResult<ApplicationDto>.NotFound("Application not found.");
+        if (CleanMobile(mobile) is not { } m)
+            return OperationResult<ApplicationDto>.Invalid(new Dictionary<string, string> { ["mobile"] = "Enter a 10-digit mobile number." });
+        job.Mobile = m;
+        job.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+        return await GetAsync(id, ct);
+    }
+
+    /// A mobile number e-Sevai shows for this application (the CAN's): kept, replacing a typed one.
+    /// Masked or partial numbers are ignored.
+    public async Task MobileFromPortalAsync(Guid id, string? shown, CancellationToken ct)
+    {
+        if (CleanMobile(shown) is not { } m) return;
+        var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == id, ct);
+        if (job is null || job.Mobile == m) return;
+        job.Mobile = m;
         job.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
     }

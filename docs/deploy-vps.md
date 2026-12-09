@@ -4,10 +4,8 @@ The same way as IDManageraNew (`DEPLOY.md` there): Docker images built by GitHub
 started on the RetinueSoft VPS by `deploy/update.sh`, behind the server's common Caddy from
 **RetinueSoft/VpsSetup** (`/root/common`). The server never builds code.
 
-> **Read "What does not run on the server yet" first.** Today the e-Sevai robot runs inside the API.
-> On the VPS it would have to run on the server, which conflicts with ID images staying on the shop
-> PC. It has not been moved; the server is ready for the web app, logins, customers and the Shop
-> Agent, and the robot needs a decision before shops rely on the server.
+> **The e-Sevai robot runs in the Shop Agent, on the shop PC** (Edge there), not on the server. Every
+> shop PC needs the agent (with Microsoft Edge installed). See `docs/shop-agent.md`, "The e-Sevai robot".
 
 ## What runs where
 
@@ -149,9 +147,13 @@ Nothing to copy by hand.
 installer**. It is `CSCMasterPro.Agent-Setup.exe`: one self-contained file (no .NET install, no admin
 rights, the English + Tamil OCR files inside). It holds no server address or key.
 
-**Installer key (admin):** Config > Storage > **Create agent key** shows the *installer key*, the server
-address and the key in one line, e.g. `https://csc.retinuesoft.com#Ab3…`. Copy it. (One key serves every shop
-PC; creating a new one disconnects agents using the old one until they get the new key.)
+**Installer key (admin):** Config > Storage > **Shop PCs > Add a shop PC** creates a key of its own for one PC and shows
+the *installer key*, the server address and the key in one line, e.g. `https://csc.retinuesoft.com#Ab3…`. Copy it
+and use it on that PC only; repeat for each PC. Each PC then has its own images folder and robot window, several
+PCs work at once, and **Revoke** stops one PC without touching the others (`docs/shop-agent.md`, "Several shop PCs").
+The older **Create agent key** makes one key shared by all PCs (creating a new one disconnects agents using the old
+one); agents with it keep working. The web app needs no setting: it asks the agent on its own PC at
+`http://127.0.0.1:47821/whoami`.
 
 **On each shop PC:**
 
@@ -186,12 +188,10 @@ deploy\build-agent-installer.ps1` (add `-CopyToApi` to serve it from a locally r
 These are known gaps between "everything on the shop PC" and "server + Shop Agent". They need a
 decision before shops depend on the server:
 
-- **e-Sevai robot (Playwright + a visible Edge window).** It runs inside the API. In the container there
-  is no Edge and no screen, so robot steps (portal login, CAN registration, form filling, document
-  upload) fail on the server. Running it there would also mean the ID images used for e-Sevai uploads
-  have to be on the server, which breaks "ID images stay on the shop PC". The plan is to move the robot
-  into the Shop Agent (`docs/shop-agent.md`, "Not moved yet"); until then use the robot from a shop PC
-  that runs the API locally.
+- **e-Sevai robot.** Not a gap any more: it runs inside the Shop Agent on the shop PC (Playwright against
+  that PC's Edge); the container only sends it steps. If no agent is connected, or its PC has no Edge,
+  the app says so (HTTP 409) instead of failing. The API image still carries the Playwright package
+  (not used on the server); trimming it out is a later cleanup.
 - **Uploads without the Shop Agent.** An upload made in the browser when no agent is connected goes to
   the API, i.e. to the server. On the VPS every shop PC must run the agent for uploads.
 - **OCR on the server.** The image has no Tesseract language files; reading cards is done by the agent

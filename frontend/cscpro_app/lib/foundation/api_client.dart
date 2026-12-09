@@ -33,6 +33,40 @@ class TokenStorage {
   }
 }
 
+/// The Shop Agent running on this PC, found at http://127.0.0.1:47821..47825/whoami (answers only this PC's
+/// browser, and only the server's own page). null when none runs here (not a shop PC, or the agent is closed).
+class LocalAgent {
+  LocalAgent(this.id, this.label);
+  final String id;
+  final String label;
+
+  static LocalAgent? _found;
+  static DateTime _lastTry = DateTime.fromMillisecondsSinceEpoch(0);
+  static Future<LocalAgent?>? _running;
+
+  /// Looks again at most every 15 seconds while none is found (the agent may be started later).
+  static Future<LocalAgent?> find({bool refresh = false}) {
+    if (refresh) _found = null;
+    if (_found != null) return Future.value(_found);
+    if (DateTime.now().difference(_lastTry) < const Duration(seconds: 15) && !refresh) return Future.value(null);
+    return _running ??= _discover().whenComplete(() => _running = null);
+  }
+
+  static Future<LocalAgent?> _discover() async {
+    _lastTry = DateTime.now();
+    final probe = Dio(BaseOptions(connectTimeout: const Duration(seconds: 1), receiveTimeout: const Duration(seconds: 2)));
+    for (var port = 47821; port <= 47825; port++) {
+      try {
+        final r = await probe.get('http://127.0.0.1:$port/whoami');
+        if (r.data is Map && r.data['agentId'] != null) {
+          return _found = LocalAgent(r.data['agentId'] as String, (r.data['label'] ?? '') as String);
+        }
+      } catch (_) {/* nothing on this port */}
+    }
+    return null;
+  }
+}
+
 /// Dio with the JWT header and one error shape. [onUnauthorized] runs on a 401
 /// (expired login) so the app can go back to the login screen.
 class ApiClient {
@@ -45,8 +79,11 @@ class ApiClient {
           // OCR on a large photo can take a while.
           receiveTimeout: const Duration(seconds: 90),
         )) {
-    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) async {
       if (token != null) options.headers['Authorization'] = 'Bearer $token';
+      // Which Shop Agent is on THIS PC: uploads, viewing and the e-Sevai robot go to that agent only.
+      final agent = await LocalAgent.find();
+      if (agent != null) options.headers['X-Agent-Id'] = agent.id;
       handler.next(options);
     }));
   }

@@ -34,3 +34,23 @@ public class AgentInstaller(AgentInstallerOptions options)
             : OperationResult<string>.NotFound("The Shop Agent installer is not on this server yet (it comes with the next server update).");
     }
 }
+
+/// Short-lived download links for the installer: the admin's browser asks for one (logged in), then
+/// the browser downloads the file by that link itself, streamed to disk with no size limit in the
+/// web app (a link may be used again while it lasts, so a stalled download can resume or retry).
+public class AgentInstallerTickets
+{
+    public static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(15);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset> _tickets = new();
+
+    public string Issue()
+    {
+        foreach (var old in _tickets.Where(t => t.Value < DateTimeOffset.UtcNow).Select(t => t.Key).ToList()) _tickets.TryRemove(old, out _);
+        var ticket = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24));
+        _tickets[ticket] = DateTimeOffset.UtcNow + Lifetime;
+        return ticket;
+    }
+
+    public bool IsValid(string? ticket) =>
+        !string.IsNullOrEmpty(ticket) && _tickets.TryGetValue(ticket, out var until) && until > DateTimeOffset.UtcNow;
+}

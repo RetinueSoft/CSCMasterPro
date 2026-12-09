@@ -172,6 +172,30 @@ public class PortalRobotTests : IAsyncLifetime
     private static readonly PortalCredentials Creds = new("", "test-operator", "test-pass-123");
 
     [Fact]
+    public async Task Show_browser_window_moves_the_same_window_onto_the_screen_and_keeps_the_login()
+    {
+        await using var robot = new PortalRobotService(
+            new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
+            new PortalRobotOptions { Headless = true, HiddenIsOffscreen = true, ProfileDir = Path.Combine(_dir, "profile-offscreen") },
+            NullLogger<PortalRobotService>.Instance);
+        var map = LocalMap();
+        await robot.RunLoginAsync("tn.esevai", map, Creds, default);
+        var done = await robot.SubmitCaptchaAsync("tn.esevai", "GOOD", default);
+        Assert.Equal(RobotState.LoggedIn, done.Value!.State);
+        var urlBefore = robot.Page!.Url;
+
+        var shown = await robot.ShowBrowserAsync("tn.esevai", default);
+
+        Assert.Equal(RobotState.LoggedIn, shown.Value!.State);   // still logged in: nothing was reloaded or reopened
+        Assert.True(shown.Value.Visible);
+        Assert.Equal(urlBefore, robot.Page!.Url);
+        var cdp = await robot.Page.Context.NewCDPSessionAsync(robot.Page);
+        var win = await cdp.SendAsync("Browser.getWindowForTarget");
+        var bounds = await cdp.SendAsync("Browser.getWindowBounds", new Dictionary<string, object> { ["windowId"] = win!.Value.GetProperty("windowId").GetInt32() });
+        Assert.Equal(40, bounds!.Value.GetProperty("bounds").GetProperty("left").GetInt32());   // on the screen now
+    }
+
+    [Fact]
     public async Task Shows_the_captcha_picture_and_logs_in_with_what_the_operator_typed()
     {
         var map = LocalMap();

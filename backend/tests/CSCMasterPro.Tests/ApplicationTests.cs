@@ -106,8 +106,17 @@ public class ApplicationTests : IDisposable
 
         // Step 1 is done only when the operator presses Complete (all uploaded).
         Assert.False(done.DocumentsCompleted);
+        // Complete does not need the mobile number (the CAN step may still provide it; step 4 asks if not).
         var completed = await apps.CompleteDocumentsAsync(a.Id, _host.UserId, default);
         Assert.True(completed.Value!.DocumentsCompleted);
+        Assert.Null(completed.Value.Mobile);
+        Assert.Equal("9876543210", (await apps.SetMobileAsync(a.Id, "+91 98765 43210", default)).Value!.Mobile);
+        // e-Sevai's number (read from the CAN list or the service form) wins; a masked one is ignored.
+        await apps.MobileFromPortalAsync(a.Id, "XXXXXX3210", default);
+        Assert.Equal("9876543210", (await apps.GetAsync(a.Id, default)).Value!.Mobile);
+        await apps.MobileFromPortalAsync(a.Id, "9943135008", default);
+        Assert.Equal("9943135008", (await apps.GetAsync(a.Id, default)).Value!.Mobile);
+        Assert.Equal("9943135008", (await apps.ApplicantValuesAsync(a.Id, _host.UserId, default)).Value![CanonicalKeys.Mobile]);
 
         // The e-Sevai status: moved on by the steps, set by hand, Complete once printed (then fixed).
         Assert.Equal(PortalStage.None, completed.Value!.PortalStage);

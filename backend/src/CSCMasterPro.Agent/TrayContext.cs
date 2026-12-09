@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using CSCMasterPro.Domain.Dtos;
 using CSCMasterPro.Domain.Entities;
+using CSCMasterPro.Infrastructure.Robots;
 
 namespace CSCMasterPro.Agent;
 
@@ -13,6 +14,8 @@ public sealed class TrayContext : ApplicationContext, IAgentUi
     private readonly ToolStripMenuItem _stateItem;
     private readonly Control _ui = new();   // marshals server calls onto the UI thread
     private AgentConnection _connection = null!;
+    private readonly PortalRobotService _robotService;
+    private readonly RobotCommandHost _robot;
     private readonly EventWaitHandle _exitSignal;
     private readonly RegisteredWaitHandle _exitWait;
 
@@ -21,6 +24,25 @@ public sealed class TrayContext : ApplicationContext, IAgentUi
         _settings = settings;
         _store = store;
         _ui.CreateControl();
+
+        // The e-Sevai robot (Playwright + this PC's Edge); its profile keeps the portal session on this PC.
+        var data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CSCMasterPro");
+        _robotService = new PortalRobotService(null, new PortalRobotOptions
+        {
+            Channel = "msedge",
+            Headless = true,
+            HiddenIsOffscreen = true,
+            ProfileDir = Path.Combine(data, "robot-profile"),
+            ModeFile = Path.Combine(data, "robot-mode.txt"),
+        }, Microsoft.Extensions.Logging.Abstractions.NullLogger<PortalRobotService>.Instance);
+        _robot = new RobotCommandHost(_robotService, new RobotHostOptions
+        {
+            BrowserAvailable = EdgeCheck.IsInstalled,
+            // Prepared pictures live in the images folder, so the agent's viewer may open them.
+            TempDir = () => Path.Combine(_settings.Folder, "_robot-tmp"),
+            PathAllowed = path => _store.IsInside(path),
+            AroundShow = WindowFront.AroundAsync,
+        });
 
         _stateItem = new ToolStripMenuItem("Starting…") { Enabled = false };
         var menu = new ContextMenuStrip();
@@ -42,12 +64,21 @@ public sealed class TrayContext : ApplicationContext, IAgentUi
         // A new installer (update) or uninstall asks this agent to close.
         _exitSignal = new EventWaitHandle(false, EventResetMode.AutoReset, Installer.ExitEventName);
         _exitWait = ThreadPool.RegisterWaitForSingleObject(_exitSignal, (_, _) => _ui.BeginInvoke(ExitThread), null, Timeout.Infinite, true);
+        _ = StartLocalEndpoint();
         Connect();
+    }
+
+    private LocalEndpoint? _local;
+
+    private async Task StartLocalEndpoint()
+    {
+        try { _local = await LocalEndpoint.StartAsync(_settings); }
+        catch (Exception) { /* the agent works without it; the web app then cannot tell which PC it is on */ }
     }
 
     private void Connect()
     {
-        _connection = new AgentConnection(_settings, this);
+        _connection = new AgentConnection(_settings, this, _robot);
         _connection.StateChanged += state => _ui.BeginInvoke(() =>
         {
             _stateItem.Text = state;
@@ -108,7 +139,7 @@ public sealed class TrayContext : ApplicationContext, IAgentUi
             _settings.Folder = Path.GetFullPath(folder);
             _settings.Save();
         }
-        return new AgentInfo(Environment.MachineName, Path.GetFullPath(folder), LocalStore.IsWritable(folder), AgentConnection.Version);
+        return new AgentInfo(Environment.MachineName, Path.GetFullPath(folder), LocalStore.IsWritable(folder), AgentConnection.Version, _robot.HasBrowser, true);
     }
 
     private void OpenFolder()
@@ -149,6 +180,8 @@ public sealed class TrayContext : ApplicationContext, IAgentUi
         _exitSignal.Dispose();
         _icon.Visible = false;
         _icon.Dispose();
+        _ = _robotService.DisposeAsync().AsTask();
+        if (_local is not null) _ = _local.DisposeAsync().AsTask();
         _ = _connection.DisposeAsync().AsTask();
         base.ExitThreadCore();
     }

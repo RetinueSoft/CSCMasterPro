@@ -173,7 +173,7 @@ public record ApplicationDto(
     int RequiredSlots, int RequiredUploaded, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
     string? AadhaarMasked = null, bool FullAadhaarKnown = false, string? CanNumber = null, string? FolderPath = null,
     bool HasPortalForm = false, bool DocumentsCompleted = false, bool AlreadyApplied = false,
-    CSCMasterPro.Domain.Entities.PortalStage PortalStage = CSCMasterPro.Domain.Entities.PortalStage.None);
+    CSCMasterPro.Domain.Entities.PortalStage PortalStage = CSCMasterPro.Domain.Entities.PortalStage.None, string? Mobile = null);
 // HasPortalForm: the robot can fill this service's application form (a recorded form map exists).
 // FolderPath: where plain copies of this application's uploads are kept on this PC.
 // AadhaarMasked / FullAadhaarKnown: from the uploaded Aadhaar (the full number never leaves the server).
@@ -183,7 +183,11 @@ public record ApplicationDto(
 public record ApplicationListItem(
     Guid Id, string ServiceCode, string ServiceName, CSCMasterPro.Domain.Entities.JobStatus Status,
     int RequiredSlots, int RequiredUploaded, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
-    CSCMasterPro.Domain.Entities.PortalStage PortalStage = CSCMasterPro.Domain.Entities.PortalStage.None, string? ApplicantName = null);
+    CSCMasterPro.Domain.Entities.PortalStage PortalStage = CSCMasterPro.Domain.Entities.PortalStage.None, string? ApplicantName = null,
+    string? Mobile = null);
+
+/// The applicant's mobile number, given by the operator.
+public record MobileRequest(string? Mobile);
 
 /// The operator sets the e-Sevai stage by hand (a step done outside the app); Note says why.
 public record SetStageRequest(CSCMasterPro.Domain.Entities.PortalStage Stage, string? Note);

@@ -59,6 +59,8 @@ public class CustomerDocument
     public string StoredFileName { get; set; } = "";           // empty when the file is only on the shop PC
     /// Where the Shop Agent keeps the file on the shop PC (the image never came to the server).
     public string? LocalPath { get; set; }
+    /// The Shop Agent (PC) that keeps LocalPath; its viewer / delete go to that agent only. Null: before agents had ids.
+    public Guid? AgentId { get; set; }
     public string? DocumentNumberMasked { get; set; }
     public byte[]? DocumentNumberEncrypted { get; set; }  // full Aadhaar no. read from this document, if any
     public string? AadhaarHash { get; set; }              // keyed one-way code, for search

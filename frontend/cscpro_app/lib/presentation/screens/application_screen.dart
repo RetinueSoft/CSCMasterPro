@@ -190,6 +190,19 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
   void _checkStatus(Application a) =>
       showMessage(context, 'Status check on e-Sevai is not set up yet: tell us what the robot should look at.');
 
+  /// The operator gives or corrects the applicant's mobile number.
+  Future<void> _editMobile(Application a) async {
+    final m = await askMobileNumber(context,
+        current: a.mobile, title: 'Mobile number', hint: "The mobile number of the applicant (the CAN's, where e-Sevai sends OTPs).");
+    if (m == null || !mounted) return;
+    try {
+      final updated = await ref.read(applicationRepositoryProvider).setMobile(a.id, m);
+      if (mounted) setState(() => _app = updated);
+    } on ApiException catch (e) {
+      if (mounted) showMessage(context, e.fieldErrors['mobile'] ?? e.message, error: true);
+    }
+  }
+
   /// Step 1 done: the step folds and the e-Sevai login opens.
   Future<void> _completeDocuments(Application a) async {
     setState(() => _busy.add('complete'));
@@ -379,6 +392,12 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
                 LinearProgressIndicator(value: a.requiredSlots == 0 ? 1 : a.requiredUploaded / a.requiredSlots),
                 const SizedBox(height: 6),
                 Text('${a.requiredUploaded} of ${a.requiredSlots} required uploads done'),
+                Row(children: [
+                  const Icon(Icons.phone_android, size: 16),
+                  const SizedBox(width: 4),
+                  Text(a.mobile == null ? 'Mobile: not given yet' : 'Mobile: ${a.mobile}', style: theme.textTheme.bodyMedium),
+                  TextButton(onPressed: () => _editMobile(a), child: Text(a.mobile == null ? 'Add' : 'Change')),
+                ]),
                 if (a.folderPath != null) ...[
                   const SizedBox(height: 4),
                   Row(children: [
@@ -1209,6 +1228,20 @@ class _ServiceFormCardState extends ConsumerState<_ServiceFormCard> {
       final form = saved ? await repo.openSavedApplication(a.id) : await repo.openServiceForm(a.id);
       if (!mounted) return;
       setState(() => _message = null);
+      // The CAN step, the CAN list or this form may have given the mobile number; when none did,
+      // it is asked now, before the application is submitted.
+      final known = (await repo.get(a.id)).mobile != null;
+      if (!mounted) return;
+      if (!known) {
+        final m = await askMobileNumber(context,
+            title: 'Applicant mobile number',
+            hint: "The mobile number is not known yet (not on the CAN registration, the CAN list or e-Sevai's form). "
+                "Give the applicant's number before the application is submitted.");
+        if (m == null || !mounted) return;
+        await repo.setMobile(a.id, m);
+        if (!mounted) return;
+        widget.onChanged();
+      }
       final result = await showDialog<String?>(
         context: context,
         barrierDismissible: false,
@@ -2073,4 +2106,47 @@ class _CheckDialogState extends ConsumerState<_CheckDialog> {
       ),
     );
   }
+}
+
+/// Asks for the applicant's mobile number (10 digits); null when cancelled.
+Future<String?> askMobileNumber(BuildContext context, {String? current, required String title, required String hint}) async {
+  final box = TextEditingController(text: current ?? '');
+  String? error;
+  final r = await showDialog<String>(
+    context: context,
+    builder: (c) => StatefulBuilder(
+      builder: (c, set) => AlertDialog(
+        title: Text(title),
+        content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(hint),
+          const SizedBox(height: 12),
+          TextField(
+            controller: box,
+            autofocus: true,
+            keyboardType: TextInputType.phone,
+            maxLength: 14,
+            decoration: InputDecoration(labelText: "Applicant's mobile number", errorText: error, counterText: ''),
+          ),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () {
+              var d = box.text.replaceAll(RegExp(r'\D'), '');
+              if (d.length == 12 && d.startsWith('91')) d = d.substring(2);
+              if (d.length == 11 && d.startsWith('0')) d = d.substring(1);
+              if (d.length != 10 || d.codeUnitAt(0) < '6'.codeUnitAt(0)) {
+                set(() => error = 'Enter a 10-digit mobile number.');
+                return;
+              }
+              Navigator.pop(c, d);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    ),
+  );
+  box.dispose();
+  return r;
 }

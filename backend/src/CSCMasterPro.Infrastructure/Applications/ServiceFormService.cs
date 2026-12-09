@@ -8,7 +8,7 @@ namespace CSCMasterPro.Infrastructure.Applications;
 /// after the CAN step: shown in the app with the portal's lists and the details the portal
 /// already has (from the CAN), filled when the operator has checked it, and submitted only
 /// when the operator presses "Submit on e-Sevai".
-public class ServiceFormService(ApplicationService applications, PortalRobotService robot)
+public class ServiceFormService(ApplicationService applications, IPortalRobot robot)
 {
     private async Task<(PortalFormMap? Map, string? Error)> MapAsync(Guid applicationId, CancellationToken ct)
     {
@@ -23,11 +23,15 @@ public class ServiceFormService(ApplicationService applications, PortalRobotServ
     {
         var (map, error) = await MapAsync(applicationId, ct);
         if (map is null) return OperationResult<PortalFormDto>.Invalid(error!);
-        if (!await robot.IsFormOpenAsync(map))
+        if (!await robot.IsFormOpenAsync(map, ct))
             return OperationResult<PortalFormDto>.Conflict($"The {map.Title} form is not open on e-Sevai: pick the CAN first (the form opens after it).");
         var profile = (await applications.ApplicantValuesAsync(applicationId, userId, ct)).Value ?? [];
         var saved = await applications.ServiceFormValuesAsync(applicationId, ct);
-        return await robot.OpenServiceFormAsync(map, profile, saved, ct);
+        var form = await robot.OpenServiceFormAsync(map, profile, saved, ct);
+        // The service form shows the CAN's mobile number (read-only): kept for the application.
+        if (form.Status == ResultStatus.Success)
+            await applications.MobileFromPortalAsync(applicationId, form.Value!.Fields.FirstOrDefault(f => f.Name == "mobile")?.Value, ct);
+        return form;
     }
 
     /// The service was already applied for with this CAN: opens the saved application on e-Sevai
@@ -39,7 +43,10 @@ public class ServiceFormService(ApplicationService applications, PortalRobotServ
         if (map is null) return OperationResult<PortalFormDto>.Invalid(error!);
         var app = await applications.GetAsync(applicationId, ct);
         var values = (await applications.ApplicantValuesAsync(applicationId, userId, ct)).Value ?? [];
-        return await robot.OpenSavedApplicationAsync(map, app.Value!.ServiceCode, values.GetValueOrDefault(CanonicalKeys.NameEn), ct, pick);
+        var form = await robot.OpenSavedApplicationAsync(map, app.Value!.ServiceCode, values.GetValueOrDefault(CanonicalKeys.NameEn), ct, pick);
+        if (form.Status == ResultStatus.Success)
+            await applications.MobileFromPortalAsync(applicationId, form.Value!.Fields.FirstOrDefault(f => f.Name == "mobile")?.Value, ct);
+        return form;
     }
 
     public async Task<OperationResult<IReadOnlyList<PortalFormFieldDto>>> ChooseAsync(Guid applicationId, PortalFormChoiceRequest r, CancellationToken ct)

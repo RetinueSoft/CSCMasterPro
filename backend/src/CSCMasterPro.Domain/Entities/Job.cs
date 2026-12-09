@@ -31,6 +31,9 @@ public class Job
     /// How far the application has got on e-Sevai (set by each step, or by the operator when a step
     /// was done by hand).
     public PortalStage PortalStage { get; set; }
+    /// The applicant's mobile number (10 digits): given at step 1, typed on CAN registration, or
+    /// read from e-Sevai (the CAN list or the service form); e-Sevai's number wins.
+    public string? Mobile { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
     public List<JobStatusChange> History { get; set; } = [];

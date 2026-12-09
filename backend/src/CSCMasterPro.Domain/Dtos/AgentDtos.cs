@@ -22,9 +22,27 @@ public record AgentReading(
 public record AgentViewRequest(Guid ApplicationId, Guid JobDocumentId, string Path, string Title, DocumentType? ExpectedCard, bool CanRead);
 
 /// Agent -> server, when it connects and when its folder changes.
-public record AgentInfo(string MachineName, string Folder, bool FolderWritable, string Version);
+/// HasEdge: the browser the e-Sevai robot drives (Microsoft Edge) is installed on this PC.
+/// Robot: this agent runs the e-Sevai robot (agents before 0.2 do not).
+public record AgentInfo(string MachineName, string Folder, bool FolderWritable, string Version, bool HasEdge = false, bool Robot = false);
 
-public record AgentStatus(bool Online, string? MachineName, string? Folder, bool FolderWritable, string? Version, DateTimeOffset? Since);
+/// Id / Label: which agent this is (the one on the operator's own PC). Legacy: it connected with the old shared key.
+public record AgentStatus(bool Online, string? MachineName, string? Folder, bool FolderWritable, string? Version, DateTimeOffset? Since,
+    bool HasEdge = false, bool Robot = false, Guid? Id = null, string? Label = null, bool Legacy = false);
+
+/// Server -> agent, in answer to Hello: the id and name the server knows this agent by (the agent keeps the id and
+/// shows it to the web app on this PC, GET http://127.0.0.1:47821/whoami).
+public record AgentIdentity(Guid Id, string Label);
+
+/// One shop PC's agent as Config > Storage lists it. Online = connected now. Legacy = uses the old shared key
+/// (not listed until it connects; it has no key of its own to revoke).
+public record AgentSummary(Guid Id, string Name, string? Machine, bool Online, string? Folder, string? Version, bool HasEdge,
+    bool Legacy, bool Revoked, DateTimeOffset? LastSeenAt);
+
+public record CreateAgentRequest(string Name);
+public record RenameAgentRequest(string Name);
+/// Key: shown once (typed into the agent, or as the installer key: https://server#key).
+public record AgentCreated(Guid Id, string Name, string Key);
 
 public record AgentKeyResponse(string Key);
 
