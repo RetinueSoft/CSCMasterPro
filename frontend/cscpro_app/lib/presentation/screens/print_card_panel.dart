@@ -282,80 +282,181 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
     }
   }
 
-  Widget _pageCard(ThemeData theme, int index, double width) {
-    final page = _pages[index];
-    final mine = _on(index);
-    final hasDocument = mine.any((e) => e.key.startsWith('document'));
-    return Card(
-      child: Padding(
+  // ---- Look: tiles and page cards in a grid of up to 6 columns ----
+
+  static const _border = Color(0xFFE2E2EA);
+  static const _panelColor = Color(0xFFF1F1F6);
+
+  /// A white rounded card.
+  Widget _surface({required Widget child}) => Container(
         padding: const EdgeInsets.all(12),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Row(children: [
-            Expanded(child: Text('Page ${index + 1}', style: theme.textTheme.titleMedium)),
-            if (_pages.length > 1)
-              IconButton(tooltip: 'Remove this page (its pieces go to Page 1)', icon: const Icon(Icons.delete_outline), onPressed: () => _removePage(index)),
-          ]),
-          const SizedBox(height: 4),
-          Text(mine.isEmpty ? 'No pieces on this page: choose "Page ${index + 1}" on a piece above.' : mine.map((e) => e.value.label).join('  ·  '),
-              style: theme.textTheme.bodySmall),
-          if (mine.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Wrap(spacing: 16, runSpacing: 12, crossAxisAlignment: WrapCrossAlignment.center, children: [
-              if (hasDocument) ...[
-                DropdownButton<String>(
-                  value: page.documentSize,
-                  items: [for (final k in documentSizes) DropdownMenuItem(value: k, child: Text('Document: $k'))],
-                  onChanged: (v) {
-                    setState(() => page.documentSize = v!);
-                    _rebuild(index);
-                  },
+        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(12), border: Border.all(color: _border)),
+        child: child,
+      );
+
+  /// A light grey area inside a card (pictures sit on it).
+  Widget _panel({required Widget child}) => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(8),
+        decoration: BoxDecoration(color: _panelColor, borderRadius: BorderRadius.circular(8)),
+        child: child,
+      );
+
+  /// A small two or three way switch (A4 | A3, 4 | 8).
+  Widget _pill<T>(List<(T, String)> options, T selected, void Function(T) onChanged) {
+    final primary = Theme.of(context).colorScheme.primary;
+    return Container(
+      decoration: BoxDecoration(color: _panelColor, borderRadius: BorderRadius.circular(20), border: Border.all(color: _border)),
+      padding: const EdgeInsets.all(2),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        for (final (value, label) in options)
+          InkWell(
+            borderRadius: BorderRadius.circular(18),
+            onTap: () => onChanged(value),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(color: value == selected ? primary.withValues(alpha: 0.18) : null, borderRadius: BorderRadius.circular(18)),
+              child: Text(label, style: TextStyle(fontSize: 12, fontWeight: value == selected ? FontWeight.w600 : FontWeight.w400)),
+            ),
+          ),
+      ]),
+    );
+  }
+
+  /// Equal columns, up to 6 across; the next one starts a new row (fewer across when the window is narrow).
+  Widget _grid(List<Widget Function(double width)> children, {double minWidth = 230}) => LayoutBuilder(builder: (context, box) {
+        const gap = 12.0;
+        final columns = ((box.maxWidth + gap) / (minWidth + gap)).floor().clamp(1, 6);
+        final width = (box.maxWidth - gap * (columns - 1)) / columns;
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          crossAxisAlignment: WrapCrossAlignment.start,
+          children: [for (final c in children) SizedBox(width: width, child: c(width))],
+        );
+      });
+
+  /// A grey band holding a grid.
+  Widget _band(Color color, Widget child) => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(14)),
+        child: child,
+      );
+
+  Widget _sheetPreview(List<Uint8List> sheets, String paper, double cardWidth) {
+    final ratio = paperSizes[paper]?.$1 == null ? photoPaperSize.$1 / photoPaperSize.$2 : paperSizes[paper]!.$1 / paperSizes[paper]!.$2;
+    final w = cardWidth - 24 - 16; // card padding and panel padding
+    return _panel(
+      child: SizedBox(
+        // One sheet as wide as the card; more sheets scroll sideways.
+        height: w / ratio,
+        child: ListView(scrollDirection: Axis.horizontal, children: [
+          for (final sheet in sheets)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: AspectRatio(
+                aspectRatio: ratio,
+                child: Container(
+                  decoration: const BoxDecoration(color: Colors.white, boxShadow: [BoxShadow(blurRadius: 3, color: Colors.black12)]),
+                  child: Image.memory(sheet, fit: BoxFit.contain),
                 ),
-              ],
-            ]),
-            const SizedBox(height: 8),
-            if (page.busy) const LinearProgressIndicator(),
-            if (page.problem != null) Text(page.problem!, style: TextStyle(color: theme.colorScheme.error)),
-            if (page.sheets.isNotEmpty) ...[
-              Text('${page.sheets.length} sheet(s) of ${page.paper}', style: theme.textTheme.bodyMedium),
-              const SizedBox(height: 8),
-              SizedBox(
-                // One sheet as wide as the card; more sheets scroll sideways.
-                height: (width - 34) * paperSizes[page.paper]!.$2 / paperSizes[page.paper]!.$1,
-                child: ListView(scrollDirection: Axis.horizontal, children: [
-                  for (final sheet in page.sheets)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 12),
-                      child: AspectRatio(
-                        aspectRatio: paperSizes[page.paper]!.$1 / paperSizes[page.paper]!.$2,
-                        child: Container(
-                          decoration: BoxDecoration(border: Border.all(color: theme.dividerColor), boxShadow: const [BoxShadow(blurRadius: 4, color: Colors.black12)]),
-                          child: Image.memory(sheet, fit: BoxFit.contain),
-                        ),
-                      ),
-                    ),
-                ]),
               ),
-            ],
-          ],
+            ),
         ]),
       ),
     );
   }
 
+  Widget _pageCard(ThemeData theme, int index, double width) {
+    final page = _pages[index];
+    final mine = _on(index);
+    final hasDocument = mine.any((e) => e.key.startsWith('document'));
+    return _surface(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(child: Text('Page ${index + 1}', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600))),
+          if (_pages.length > 1)
+            InkWell(
+              onTap: () => _removePage(index),
+              child: const Tooltip(message: 'Remove this page (its pieces go to Page 1)', child: Icon(Icons.delete_outline, size: 20)),
+            ),
+        ]),
+        const SizedBox(height: 2),
+        Text(mine.isEmpty ? 'No pieces yet' : mine.map((e) => e.value.label).join(' · '),
+            style: theme.textTheme.bodySmall, maxLines: 2, overflow: TextOverflow.ellipsis),
+        const Divider(height: 20),
+        if (mine.isNotEmpty) ...[
+          Row(children: [
+            Expanded(child: Text(page.sheets.isEmpty ? '' : '${page.sheets.length} sheet(s) of ${page.paper}', style: theme.textTheme.bodySmall)),
+            if (hasDocument)
+              DropdownButton<String>(
+                isDense: true,
+                underline: const SizedBox.shrink(),
+                value: page.documentSize,
+                items: [for (final k in documentSizes) DropdownMenuItem(value: k, child: Text('Document: $k', style: const TextStyle(fontSize: 12)))],
+                onChanged: (v) {
+                  setState(() => page.documentSize = v!);
+                  _rebuild(index);
+                },
+              ),
+          ]),
+          const SizedBox(height: 6),
+          if (page.busy) const LinearProgressIndicator(),
+          if (page.problem != null) Text(page.problem!, style: TextStyle(color: theme.colorScheme.error, fontSize: 12)),
+          if (page.sheets.isNotEmpty) _sheetPreview(page.sheets, page.paper, width),
+        ],
+      ]),
+    );
+  }
+
+  /// One photo sheet (4 x 6 inch) as a card of its own.
+  Widget _photoCard(ThemeData theme, double width, int g) => _surface(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text('Photo sheet ${g + 1} (4 × 6 inch)', style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+          const SizedBox(height: 2),
+          Text('35×45 mm passport grid', style: theme.textTheme.bodySmall),
+          const Divider(height: 20),
+          Row(children: [
+            Expanded(child: Text(_photoSheets[g] == null ? '' : '1 sheet(s) of 6×4', style: theme.textTheme.bodySmall)),
+            Flexible(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(color: _panelColor, borderRadius: BorderRadius.circular(20), border: Border.all(color: _border)),
+                child: Text(_photosOn(g).map((e) => '${e.value.label} × ${e.value.qty}').join(' + '),
+                    style: const TextStyle(fontSize: 12), overflow: TextOverflow.ellipsis),
+              ),
+            ),
+          ]),
+          const SizedBox(height: 6),
+          if (_photoProblems[g] != null) Text(_photoProblems[g]!, style: TextStyle(color: theme.colorScheme.error, fontSize: 12)),
+          if (_photoSheets[g] != null) _sheetPreview([_photoSheets[g]!], photoPaper, width),
+        ]),
+      );
+
   /// A picture to click: it opens the editor (crop, turn, straighten, colours).
-  Widget _thumb(String key, {double width = 130}) {
+  Widget _thumb(String key, {double height = 70}) {
     final item = _items[key]!;
     return Tooltip(
       message: 'Edit ${item.label}',
       child: InkWell(
+        borderRadius: BorderRadius.circular(6),
         onTap: () => _edit(key),
         child: Container(
-          width: width,
-          height: 90,
-          decoration: BoxDecoration(border: Border.all(color: Theme.of(context).dividerColor)),
+          height: height,
+          width: double.infinity,
+          decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(6), border: Border.all(color: _border)),
           child: Stack(children: [
-            Positioned.fill(child: Image.memory(item.bytes, fit: BoxFit.contain)),
-            const Positioned(right: 2, top: 2, child: Icon(Icons.edit, size: 14, color: Colors.black45)),
+            Positioned.fill(child: Padding(padding: const EdgeInsets.all(2), child: Image.memory(item.bytes, fit: BoxFit.contain))),
+            Positioned(
+              right: 3,
+              top: 3,
+              child: Container(
+                padding: const EdgeInsets.all(3),
+                decoration: const BoxDecoration(color: Colors.white70, shape: BoxShape.circle),
+                child: const Icon(Icons.edit, size: 12, color: Colors.black54),
+              ),
+            ),
           ]),
         ),
       ),
@@ -376,252 +477,226 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
     await _refresh(pages: _isPhoto(key) ? {} : {item.page}, photos: _isPhoto(key) ? {item.page} : {});
   }
 
-  /// The page and paper choice of a page (cards and documents): shared by the pieces on that page.
-  List<Widget> _pageChoice(String key) {
+  Widget _removeButton(String key) => InkWell(
+        onTap: () => _remove(key),
+        child: const Tooltip(message: 'Remove', child: Padding(padding: EdgeInsets.all(2), child: Icon(Icons.close, size: 16))),
+      );
+
+  Widget _tileTitle(ThemeData theme, String title, Widget trailing) => Row(children: [
+        Expanded(child: Text(title, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700))),
+        trailing,
+      ]);
+
+  /// The page (and its paper) of a card or document: one dropdown and one A4 | A3 choice.
+  Widget _pageFooter(String key) {
     final item = _items[key]!;
-    return [
-      DropdownButton<int>(
-        isDense: true,
-        isExpanded: true,
-        value: item.page,
-        items: [
-          for (var i = 0; i < _pages.length; i++) DropdownMenuItem(value: i, child: Text('On page ${i + 1}')),
-          const DropdownMenuItem(value: -1, child: Text('+ Add a page')),
-        ],
-        onChanged: (v) {
-          if (v == -1) {
-            // A new page, and this piece goes on it.
-            _addPage();
-            _movePiece(key, _pages.length - 1);
-          } else {
-            _movePiece(key, v!);
-          }
-        },
+    return Row(children: [
+      Expanded(
+        child: DropdownButton<int>(
+          isDense: true,
+          isExpanded: true,
+          underline: const SizedBox.shrink(),
+          value: item.page,
+          items: [
+            for (var i = 0; i < _pages.length; i++) DropdownMenuItem(value: i, child: Text('On page ${i + 1}', style: const TextStyle(fontSize: 13))),
+            const DropdownMenuItem(value: -1, child: Text('+ Add a page', style: TextStyle(fontSize: 13))),
+          ],
+          onChanged: (v) {
+            if (v == -1) {
+              // A new page, and this piece goes on it.
+              _addPage();
+              _movePiece(key, _pages.length - 1);
+            } else {
+              _movePiece(key, v!);
+            }
+          },
+        ),
       ),
+      const SizedBox(width: 6),
       // The paper of the page this piece is on (all pieces of a page share it).
-      SegmentedButton<String>(
-        showSelectedIcon: false,
-        style: const ButtonStyle(visualDensity: VisualDensity.compact),
-        segments: const [ButtonSegment(value: 'A4', label: Text('A4')), ButtonSegment(value: 'A3', label: Text('A3'))],
-        selected: {_pages[item.page].paper},
-        onSelectionChanged: (s) {
-          setState(() => _pages[item.page].paper = s.first);
-          _rebuild(item.page);
-        },
-      ),
-    ];
+      _pill<String>([('A4', 'A4'), ('A3', 'A3')], _pages[item.page].paper, (v) {
+        setState(() => _pages[item.page].paper = v);
+        _rebuild(item.page);
+      }),
+    ]);
   }
 
-  /// Card n: front and back together, one page choice and one paper choice.
+  /// Card n: front and back together in one tile, with one page and one paper choice.
   Widget _cardTile(ThemeData theme, int n) {
     final front = _key('card$n', 'Front'), back = _key('card$n', 'Back');
     final any = _items.containsKey(front) ? front : back; // the page lives on both sides
-    Widget side(String key, String name) => SizedBox(
-          width: 130,
-          child: Column(children: [
+    Widget side(String key, String name) => Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             if (_items.containsKey(key)) ...[
               _thumb(key),
-              Row(children: [
-                Expanded(child: Text(name, style: theme.textTheme.bodySmall)),
-                IconButton(
-                  tooltip: 'Remove',
-                  iconSize: 16,
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.close),
-                  onPressed: () => _remove(key),
-                ),
-              ]),
-            ] else
+              const SizedBox(height: 2),
+              Row(children: [Expanded(child: Text(name, style: const TextStyle(fontSize: 12))), _removeButton(key)]),
+            ] else ...[
               Container(
-                height: 90,
+                height: 70,
                 alignment: Alignment.center,
-                decoration: BoxDecoration(border: Border.all(color: theme.dividerColor, style: BorderStyle.solid)),
+                decoration: BoxDecoration(borderRadius: BorderRadius.circular(6), border: Border.all(color: _border)),
                 child: Text('No $name yet', style: theme.textTheme.bodySmall),
               ),
+              const SizedBox(height: 2),
+              Text(name, style: const TextStyle(fontSize: 12)),
+            ],
           ]),
         );
-    return SizedBox(
-      width: 280,
+    return _surface(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text('Card $n', style: theme.textTheme.titleSmall),
-        const SizedBox(height: 4),
-        Row(children: [side(front, 'Front'), const SizedBox(width: 12), side(back, 'Back')]),
-        ..._pageChoice(any),
+        _tileTitle(theme, 'Card $n', Text('Front & Back', style: theme.textTheme.bodySmall)),
+        const SizedBox(height: 8),
+        _panel(child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [side(front, 'Front'), const SizedBox(width: 8), side(back, 'Back')])),
+        const Divider(height: 20),
+        _pageFooter(any),
       ]),
     );
   }
 
   /// A photo or a document.
-  Widget _singleTile(ThemeData theme, MapEntry<String, _Item> e) => SizedBox(
-        width: 150,
-        child: Column(children: [
-          _thumb(e.key, width: 150),
-          Row(children: [
-            Expanded(child: Text(e.value.label, style: theme.textTheme.bodySmall, overflow: TextOverflow.ellipsis)),
-            IconButton(
-              tooltip: 'Remove',
-              iconSize: 16,
-              visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.close),
-              onPressed: () => _remove(e.key),
-            ),
-          ]),
-          if (_isPhoto(e.key)) ...[
-            // A photo prints on a 4 x 6 inch sheet (35 x 45 mm); photos can share a sheet.
-            DropdownButton<int>(
-              isDense: true,
-              isExpanded: true,
-              value: e.value.page,
-              items: [
-                for (var g = 0; g <= _items.entries.where((x) => _isPhoto(x.key)).fold<int>(0, (m, x) => x.value.page > m ? x.value.page : m); g++)
-                  DropdownMenuItem(value: g, child: Text('On photo sheet ${g + 1}')),
-                const DropdownMenuItem(value: -1, child: Text('+ New photo sheet')),
-              ],
-              onChanged: (v) {
-                if (v == -1) {
-                  final next = _items.entries.where((x) => _isPhoto(x.key)).fold<int>(0, (m, x) => x.value.page > m ? x.value.page : m) + 1;
-                  _movePhoto(e.key, next);
-                } else {
-                  _movePhoto(e.key, v!);
-                }
-              },
-            ),
-            SegmentedButton<int>(
-              showSelectedIcon: false,
-              style: const ButtonStyle(visualDensity: VisualDensity.compact),
-              segments: const [ButtonSegment(value: 4, label: Text('4 copies')), ButtonSegment(value: 8, label: Text('8 copies'))],
-              selected: {e.value.qty},
-              onSelectionChanged: (v) {
-                setState(() => e.value.qty = v.first);
-                _rebuildPhoto(e.value.page);
-              },
-            ),
-          ] else
-            ..._pageChoice(e.key),
-        ]),
-      );
-
-  /// One photo sheet (4 x 6 inch) as a column of its own after the pages.
-  Widget _photoCard(ThemeData theme, double width, int g) => Card(
-        margin: EdgeInsets.zero,
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('Photo sheet ${g + 1} (4 x 6 inch)', style: theme.textTheme.titleMedium),
-            const SizedBox(height: 4),
-            Text(_photosOn(g).map((e) => '${e.value.label} × ${e.value.qty}').join(' + '), style: theme.textTheme.bodySmall),
-            if (_photoProblems[g] != null) Text(_photoProblems[g]!, style: TextStyle(color: theme.colorScheme.error)),
-            if (_photoSheets[g] != null) ...[
-              const SizedBox(height: 8),
-              AspectRatio(
-                aspectRatio: photoPaperSize.$1 / photoPaperSize.$2,
-                child: Container(
-                  decoration: BoxDecoration(border: Border.all(color: theme.dividerColor), boxShadow: const [BoxShadow(blurRadius: 4, color: Colors.black12)]),
-                  child: Image.memory(_photoSheets[g]!, fit: BoxFit.contain),
-                ),
-              ),
+  Widget _singleTile(ThemeData theme, MapEntry<String, _Item> e) {
+    final photo = _isPhoto(e.key);
+    return _surface(
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        _tileTitle(theme, e.value.label, _removeButton(e.key)),
+        const SizedBox(height: 8),
+        _panel(child: _thumb(e.key, height: 110)),
+        const Divider(height: 20),
+        if (photo) ...[
+          // A photo goes on a 4 x 6 inch sheet (35 x 45 mm); photos can share a sheet, 4 or 8 copies each.
+          DropdownButton<int>(
+            isDense: true,
+            isExpanded: true,
+            underline: const SizedBox.shrink(),
+            value: e.value.page,
+            items: [
+              for (var g = 0; g <= _lastPhotoSheet; g++) DropdownMenuItem(value: g, child: Text('On photo sheet ${g + 1}', style: const TextStyle(fontSize: 13))),
+              const DropdownMenuItem(value: -1, child: Text('+ New photo sheet', style: TextStyle(fontSize: 13))),
             ],
+            onChanged: (v) => _movePhoto(e.key, v == -1 ? _lastPhotoSheet + 1 : v!),
+          ),
+          const SizedBox(height: 4),
+          Row(children: [
+            Expanded(child: Text('4×6 in · 35×45 mm', style: theme.textTheme.bodySmall)),
+            _pill<int>([(4, '4'), (8, '8')], e.value.qty, (v) {
+              setState(() => e.value.qty = v);
+              _rebuildPhoto(e.value.page);
+            }),
           ]),
-        ),
-      );
+        ] else
+          _pageFooter(e.key),
+      ]),
+    );
+  }
+
+  /// The highest photo sheet number in use.
+  int get _lastPhotoSheet => _items.entries.where((x) => _isPhoto(x.key)).fold<int>(0, (m, x) => x.value.page > m ? x.value.page : m);
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final photoGroups = {..._photoSheets.keys, ..._photoProblems.keys}.toList()..sort();
+    final anySheets = _pages.any((p) => p.sheets.isNotEmpty) || _photoSheets.isNotEmpty;
+    final pieceTiles = <Widget Function(double)>[
+      for (var n = 1; n <= _cards; n++)
+        if (_items.containsKey(_key('card$n', 'Front')) || _items.containsKey(_key('card$n', 'Back'))) (_) => _cardTile(theme, n),
+      for (final e in _ordered)
+        if (!e.key.startsWith('card')) (_) => _singleTile(theme, e),
+    ];
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-      Card(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('1. Upload and name the pieces', style: theme.textTheme.titleMedium),
-            const SizedBox(height: 4),
-            const Text('One upload for everything. Separate the pieces, crop and turn each one upright, and say what it is: '
-                '"Card n - Front", "Card n - Back", "Photo" or "Document". You can add more scans (e.g. the backs on another page). '
-                'Then choose the print page of each piece: pieces on the same page are printed together on one sheet; '
-                'the front and back with the same card number are merged side by side.'),
-            const SizedBox(height: 12),
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              FilledButton.icon(
-                onPressed: _busy ? null : _pick,
-                icon: const Icon(Icons.add_photo_alternate_outlined),
-                label: Text(_items.isEmpty ? 'Upload scan / picture' : 'Upload another scan / picture'),
-              ),
-              if (_items.isNotEmpty)
-                OutlinedButton.icon(
-                  onPressed: _busy
-                      ? null
-                      : () => setState(() {
-                            _items.clear();
-                            _photoSheets.clear();
-                            _photoProblems.clear();
-                            for (final p in _pages) {
-                              p.sheets = [];
-                              p.problem = null;
-                            }
-                          }),
-                  icon: const Icon(Icons.clear_all),
-                  label: const Text('Clear all'),
-                ),
-            ]),
-            if (_busy) const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator()),
-            if (_items.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              Text('Click a picture to edit it: crop, turn, straighten, colour correction.', style: theme.textTheme.bodySmall),
-              const SizedBox(height: 8),
-              Wrap(spacing: 12, runSpacing: 12, crossAxisAlignment: WrapCrossAlignment.start, children: [
-                // A card's two sides are one tile: one page and one paper choice for the card.
-                for (var n = 1; n <= _cards; n++)
-                  if (_items.containsKey(_key('card$n', 'Front')) || _items.containsKey(_key('card$n', 'Back'))) _cardTile(theme, n),
-                for (final e in _ordered)
-                  if (!e.key.startsWith('card')) _singleTile(theme, e),
-              ]),
-            ],
-          ]),
-        ),
-      ),
+      Text(
+          'One upload for everything. Separate the pieces, crop and turn each one upright, and say what it is: "Card n - Front", '
+          '"Card n - Back", "Photo" or "Document". You can add more scans (e.g. the backs on another page). Then choose the print page of '
+          'each piece: pieces on the same page are printed together on one sheet; the front and back with the same card number are merged side by side.',
+          style: theme.textTheme.bodySmall),
       const SizedBox(height: 12),
-      // Pages side by side: up to 6 in a row, the 7th starts a new row (fewer when the window is narrow).
-      LayoutBuilder(builder: (context, box) {
-        const gap = 12.0, minWidth = 250.0;
-        final columns = ((box.maxWidth + gap) / (minWidth + gap)).floor().clamp(1, 6);
-        final width = (box.maxWidth - gap * (columns - 1)) / columns;
-        return Wrap(
-          spacing: gap,
-          runSpacing: gap,
-          crossAxisAlignment: WrapCrossAlignment.start,
-          children: [
-            // Grouped by layout: the A4 pages, then the A3 pages, then the photos (4 x 6 inch) as the last column.
-            for (final paper in paperSizes.keys)
-              for (var i = 0; i < _pages.length; i++)
-                if (_pages[i].paper == paper) SizedBox(width: width, child: _pageCard(theme, i, width)),
-            // The photos come last, as the next column after the pages.
-            for (final g in ({..._photoSheets.keys, ..._photoProblems.keys}.toList()..sort()))
-              SizedBox(width: width, child: _photoCard(theme, width, g)),
-          ],
-        );
-      }),
+      Row(children: [
+        FilledButton.icon(
+          style: FilledButton.styleFrom(shape: const StadiumBorder()),
+          onPressed: _busy ? null : _pick,
+          icon: const Icon(Icons.add_photo_alternate_outlined, size: 18),
+          label: Text(_items.isEmpty ? 'Upload scan / picture' : 'Upload another scan / picture'),
+        ),
+        const SizedBox(width: 8),
+        if (_items.isNotEmpty)
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(shape: const StadiumBorder()),
+            onPressed: _busy
+                ? null
+                : () => setState(() {
+                      _items.clear();
+                      _photoSheets.clear();
+                      _photoProblems.clear();
+                      for (final p in _pages) {
+                        p.sheets = [];
+                        p.problem = null;
+                      }
+                    }),
+            icon: const Icon(Icons.clear_all, size: 18),
+            label: const Text('Clear all'),
+          ),
+        const Spacer(),
+        if (_items.isNotEmpty)
+          Flexible(
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              const Icon(Icons.edit_outlined, size: 14),
+              const SizedBox(width: 4),
+              Flexible(child: Text('Click a picture to edit it: crop, turn, straighten, colour correction.', style: theme.textTheme.bodySmall)),
+            ]),
+          ),
+      ]),
+      if (_busy) const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator()),
+      if (_items.isNotEmpty) ...[
+        const SizedBox(height: 12),
+        _band(const Color(0xFFF8F8FC), _grid(pieceTiles)),
+      ],
+      const SizedBox(height: 16),
+      // Pages grouped by layout: the A4 pages, then the A3 pages, then the photo sheets (4 x 6 inch) as the last columns.
+      _band(
+        const Color(0xFFF0F0F6),
+        _grid([
+          for (final paper in paperSizes.keys)
+            for (var i = 0; i < _pages.length; i++)
+              if (_pages[i].paper == paper) (w) => _pageCard(theme, i, w),
+          for (final g in photoGroups) (w) => _photoCard(theme, w, g),
+        ]),
+      ),
+      const SizedBox(height: 16),
+      const Divider(height: 1),
       const SizedBox(height: 12),
       Wrap(spacing: 8, runSpacing: 8, children: [
-        OutlinedButton.icon(onPressed: _addPage, icon: const Icon(Icons.note_add_outlined), label: const Text('Add a page')),
-        // Two documents: every A4 sheet in one, every A3 sheet in the other (a print job has one paper size).
+        OutlinedButton.icon(
+          style: OutlinedButton.styleFrom(shape: const StadiumBorder()),
+          onPressed: _addPage,
+          icon: const Icon(Icons.note_add_outlined, size: 18),
+          label: const Text('Add a page'),
+        ),
+        // Three documents: every A4 sheet in one, every A3 sheet in the other, every 4 x 6 inch photo sheet in the third.
         for (final paper in paperSizes.keys)
           if (_sheetsOf(paper).isNotEmpty)
             FilledButton.icon(
+              style: FilledButton.styleFrom(shape: const StadiumBorder()),
               onPressed: () => printSheets(_sheetsOf(paper), paper),
-              icon: const Icon(Icons.print_outlined),
+              icon: const Icon(Icons.print_outlined, size: 18),
               label: Text('Print all $paper (${_sheetsOf(paper).length} sheet${_sheetsOf(paper).length == 1 ? '' : 's'})'),
             ),
-        // The photos: one more document, on 4 x 6 inch paper.
         if (_photoSheets.isNotEmpty)
           FilledButton.icon(
+            style: FilledButton.styleFrom(shape: const StadiumBorder()),
             onPressed: () => printSheets([for (final k in _photoSheets.keys.toList()..sort()) _photoSheets[k]!], photoPaper),
-            icon: const Icon(Icons.print_outlined),
+            icon: const Icon(Icons.print_outlined, size: 18),
             label: Text('Print all 6×4 (${_photoSheets.length} sheet${_photoSheets.length == 1 ? '' : 's'})'),
           ),
-        if ((_pages.any((p) => p.sheets.isNotEmpty) || _photoSheets.isNotEmpty) && widget.application.portalStage != 'Complete')
-          OutlinedButton.icon(onPressed: _done, icon: const Icon(Icons.check_circle_outline), label: const Text('Printed - mark done')),
+        if (anySheets && widget.application.portalStage != 'Complete')
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(shape: const StadiumBorder()),
+            onPressed: _done,
+            icon: const Icon(Icons.check_circle_outline, size: 18),
+            label: const Text('Printed — mark done'),
+          ),
       ]),
-      if (_pages.any((p) => p.sheets.isNotEmpty) || _photoSheets.isNotEmpty)
+      if (anySheets)
         Padding(
           padding: const EdgeInsets.only(top: 8),
           child: Text('In the print window choose the printer, set scale to 100% (no "fit to page") and margins to none.',

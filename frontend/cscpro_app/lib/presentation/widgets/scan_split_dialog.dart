@@ -81,13 +81,25 @@ class _ScanSplitDialogState extends State<ScanSplitDialog> {
 
   String _slotLabel(UploadSlot s) => s.side == 'Single' ? s.name : '${s.name} - ${s.side}';
 
-  /// A tall piece is most likely the passport photo.
+  /// A slot is taken when an earlier scan or another piece here already holds it.
+  bool _taken(UploadSlot s) =>
+      s.upload != null || widget.alreadyAdded.contains('${s.documentKey}|${s.side}') || _pieces.any((p) => p.slot == s);
+
+  /// The first slot of that kind not taken yet (Photo, then Photo 2 ...), so a new photo does not replace the first.
+  UploadSlot? _nextFree(bool Function(UploadSlot) kind) => widget.slots.where((s) => kind(s) && !_taken(s)).firstOrNull;
+
+  /// A small tall piece is most likely a photo; a big one is a document (print service). Each takes the next free slot:
+  /// the second photo is Photo 2, the second document Document 2.
   void _guessSlots() {
     final img = _image!;
-    final photo = widget.slots.where((s) => s.documentKey.toLowerCase().contains('photo') && s.upload == null).firstOrNull;
     for (final p in _pieces) {
       final w = p.rect.width * img.width, h = p.rect.height * img.height;
-      if (photo != null && h > w * 1.1 && !_pieces.any((x) => x.slot == photo)) p.slot = photo;
+      final area = p.rect.width * p.rect.height;
+      if (h > w * 1.1 && area < 0.25) {
+        p.slot ??= _nextFree((s) => s.documentKey.toLowerCase().contains('photo'));
+      } else if (area >= 0.25) {
+        p.slot ??= _nextFree((s) => s.documentKey.toLowerCase().startsWith('document'));
+      }
     }
   }
 
