@@ -1,7 +1,7 @@
 import 'dart:js_interop';
 import 'dart:typed_data';
 
-import 'print_layout.dart' show paperCss;
+import 'print_layout.dart' show paperCss, paperMm;
 
 @JS('Blob')
 extension type _Blob._(JSObject _) implements JSObject {
@@ -31,18 +31,24 @@ void printImage(Uint8List png) {
 }
 
 /// Opens sheet pictures (one per page, in order) in a new tab and the browser's Print, with the paper
-/// size set so each picture fills one page.
+/// size set so each picture fills one page. Each picture sits in a box a hair smaller than the paper (and clips
+/// what overflows): a box exactly as tall as the page, or taller by rounding, makes the browser print an empty
+/// page after every page.
 void printSheets(List<Uint8List> pages, String paper) {
+  final (w, h) = paperMm(paper);
   final urls = [
     for (final png in pages) _createObjectUrl(_Blob([png.toJS].toJS, {'type': 'image/png'}.jsify() as JSObject)),
   ];
-  final imgs = urls.map((u) => '<img src="$u" onload="loaded()">').join();
+  final sheets = urls.map((u) => '<div class="sheet"><img src="$u" onload="loaded()"></div>').join();
   final html = '<html><head><title>Print sheet</title><style>'
       '@page { size: ${paperCss(paper)}; margin: 0 }'
-      'html, body { margin: 0; padding: 0 }'
-      'img { display: block; width: 100%; page-break-after: always; break-after: page }'
-      'img:last-child { page-break-after: auto; break-after: auto }'
-      '</style></head><body>$imgs'
+      'html, body { margin: 0; padding: 0; background: #fff }'
+      '* { -webkit-print-color-adjust: exact; print-color-adjust: exact }'
+      '.sheet { width: ${w}mm; height: ${(h - 1.5).toStringAsFixed(1)}mm; overflow: hidden; margin: 0; padding: 0; '
+      'page-break-after: always; break-after: page; page-break-inside: avoid; break-inside: avoid }'
+      '.sheet:last-child { page-break-after: auto; break-after: auto }'
+      'img { display: block; width: ${w}mm; height: ${h}mm }'
+      '</style></head><body>$sheets'
       '<script>var n=${urls.length};function loaded(){if(--n===0)setTimeout(function(){window.print()},300)}</script>'
       '</body></html>';
   final page = _Blob([html.toJS].toJS, {'type': 'text/html'}.jsify() as JSObject);

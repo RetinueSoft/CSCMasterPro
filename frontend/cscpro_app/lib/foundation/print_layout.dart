@@ -10,6 +10,9 @@ const photoPaper = '6×4';
 const photoPaperSize = (101.6, 152.4);
 
 /// The CSS page size for printing a sheet of this paper.
+/// The sheet's size in millimetres (portrait): width, height.
+(double, double) paperMm(String paper) => paper == photoPaper ? photoPaperSize : paperSizes[paper]!;
+
 String paperCss(String paper) => paper == photoPaper ? '4in 6in' : '$paper portrait';
 
 /// The passport photo: 35 × 45 mm (the only size).
