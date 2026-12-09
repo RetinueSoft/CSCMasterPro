@@ -201,6 +201,8 @@ them for this request only (`scan-page/cut`, `ScanPageService.CutForPrint`: noth
 them out on A4 or A3 sheets (`foundation/print_layout.dart`, 300 dpi) and prints them (`printSheets`).
 
 - Cards: the front and back with the same card number are merged side by side at 85.6 x 54 mm, thin cut lines, one pair per row.
-- Photos: separate sheets; size (35x45 mm, 2x2 in, 25x35, 20x25), copies, grid with cut lines, trimmed not stretched.
-- Documents: separate sheets; 1, 2 or 4 to a page, copies.
-- Each group has its own Print button. More scans can be added (e.g. the backs on another page).
+- Photos (35 x 45 mm only): on 4 x 6 inch ("6x4") photo sheets; one or more photos share a sheet (up to 8 copies together, e.g. 4 + 4), turned a quarter,
+  2 across and up to 4 down from the top left (4 = the top two rows). Not on A4 / A3; printed as its own document.
+- Documents: on a print page, Full / Half / Quarter page, one copy of each.
+- Cards and documents are put on print pages (Page 1, 2 ...), each with its paper (A4 / A3). Print buttons: all A4
+  sheets, all A3 sheets, all 6x4 sheets. More scans can be added (e.g. the backs on another page).

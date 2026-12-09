@@ -10,6 +10,7 @@ import '../../foundation/api_client.dart';
 import '../../foundation/open_pdf.dart';
 import '../../foundation/print_layout.dart';
 import '../widgets/common.dart';
+import '../widgets/piece_edit_dialog.dart';
 import '../widgets/scan_split_dialog.dart';
 
 /// The Print service (PRT): one upload for everything. The operator picks a scan or picture, separates
@@ -28,27 +29,21 @@ class PrintCardPanel extends ConsumerStatefulWidget {
 }
 
 class _Item {
-  _Item(this.label, this.bytes, [this.page = 0]);
+  _Item(this.label, this.bytes, [this.page = 0, this.qty = 8]);
   final String label;
   final Uint8List bytes;
-  int page; // index of the print page it is on
+  int page; // cards and documents: the print page; photos: the 4 x 6 inch photo sheet
+  int qty; // photos: copies of it on its sheet (all the photos of a sheet together: at most 8)
 }
 
 /// One print page: its paper, its options and the sheets made from its pieces.
 class _PageDef {
   String paper = 'A4';
-  String photoSize = photoSizes.keys.first;
-  int photoCopies = 1;
   String documentSize = documentSizes.first;
-  int documentCopies = 1;
-  final photoCopiesText = TextEditingController(text: '1');
-  final documentCopiesText = TextEditingController(text: '1');
   List<Uint8List> sheets = [];
   String? problem;
   bool busy = false;
   void dispose() {
-    photoCopiesText.dispose();
-    documentCopiesText.dispose();
   }
 }
 
@@ -105,6 +100,8 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
       if (pieces == null || pieces.isEmpty || !mounted) return;
       final cut = await repo.cutScanPieces(widget.application.id, file.name, file.bytes!, [for (final p in pieces) p.toJson()]);
       if (!mounted) return;
+      final touchedPages = <int>{};
+      final touchedPhotos = <int>{};
       setState(() {
         for (var i = 0; i < pieces.length; i++) {
           final slot = pieces[i].slot!;
@@ -112,10 +109,19 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
           // Stays on its page when picked again; a card side joins the page of its other side.
           final other = _otherSide(key);
           final page = _items[key]?.page ?? (other == null ? null : _items[other]?.page) ?? 0;
-          _items[key] = _Item(slot.side == 'Single' ? slot.name : '${slot.name} - ${slot.side}', cut[i], page);
+          _items[key] = _Item(slot.side == 'Single' ? slot.name : '${slot.name} - ${slot.side}', cut[i], page, _items[key]?.qty ?? 8);
+          if (_isPhoto(key)) {
+            touchedPhotos.add(page);
+          } else {
+            touchedPages.add(page);
+          }
         }
       });
-      await _rebuildAll();
+      // Only the pages and photo sheets that got a new picture are made again.
+      for (final g in touchedPhotos) {
+        _fitCopies(g);
+      }
+      await _refresh(pages: touchedPages, photos: touchedPhotos);
     } on ApiException catch (e) {
       if (mounted) showMessage(context, e.message, error: true);
     } finally {
@@ -124,8 +130,9 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
   }
 
   void _remove(String key) {
+    final page = _items[key]!.page;
     setState(() => _items.remove(key));
-    _rebuildAll();
+    _refresh(pages: _isPhoto(key) ? {} : {page}, photos: _isPhoto(key) ? {page} : {});
   }
 
   /// The other side of the same card ("card2|Front" <-> "card2|Back"), or null for a photo or document.
@@ -137,19 +144,24 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
 
   /// Both sides of a card always stay on the same page, so moving one moves the other.
   void _movePiece(String key, int page) {
+    final other = _otherSide(key);
+    // Only the page it leaves and the page it joins are made again.
+    final touched = {_items[key]!.page, page};
+    if (other != null && _items.containsKey(other)) touched.add(_items[other]!.page);
     setState(() {
       _items[key]!.page = page;
-      final other = _otherSide(key);
       if (other != null && _items.containsKey(other)) _items[other]!.page = page;
     });
-    _rebuildAll();
+    _refresh(pages: touched);
   }
 
   void _addPage() => setState(() => _pages.add(_PageDef()));
 
   void _removePage(int index) {
     setState(() {
-      for (final item in _items.values) {
+      for (final entry in _items.entries) {
+        if (_isPhoto(entry.key)) continue; // photo sheets are numbered apart from the pages
+        final item = entry.value;
         if (item.page == index) {
           item.page = 0;
         } else if (item.page > index) {
@@ -158,7 +170,7 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
       }
       _pages.removeAt(index).dispose();
     });
-    _rebuildAll();
+    _refresh(pages: {0}); // its pieces joined Page 1; the other pages keep their sheets
   }
 
   /// The pieces in slot order.
@@ -167,10 +179,63 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
     return _items.entries.toList()..sort((a, b) => order.indexOf(a.key).compareTo(order.indexOf(b.key)));
   }
 
-  List<MapEntry<String, _Item>> _on(int page) => [for (final e in _ordered) if (e.value.page == page) e];
+  /// The cards and documents on a print page (photos have their own 4 x 6 sheets).
+  List<MapEntry<String, _Item>> _on(int page) => [for (final e in _ordered) if (e.value.page == page && !_isPhoto(e.key)) e];
 
-  Future<void> _rebuildAll() async {
-    for (var i = 0; i < _pages.length; i++) {
+  bool _isPhoto(String key) => key.startsWith('photo');
+
+  /// The 4 x 6 inch photo sheets by sheet number: each holds one or more photos (up to 8 copies together).
+  final Map<int, Uint8List> _photoSheets = {};
+  final Map<int, String> _photoProblems = {};
+
+  List<MapEntry<String, _Item>> _photosOn(int sheet) => [for (final e in _ordered) if (_isPhoto(e.key) && e.value.page == sheet) e];
+
+  /// More than 8 copies on a sheet: the photos get 4 copies each (2 photos = 4 + 4).
+  void _fitCopies(int sheet) {
+    final photos = _photosOn(sheet);
+    final total = photos.fold<int>(0, (sum, e) => sum + e.value.qty);
+    if (total <= PrintLayout.photosPerSheet) return;
+    setState(() {
+      for (final e in photos) {
+        e.value.qty = 4;
+      }
+    });
+  }
+
+  /// One photo sheet made again from the photos on it (or dropped when none are left).
+  Future<void> _rebuildPhoto(int sheet) async {
+    final photos = _photosOn(sheet);
+    if (photos.isEmpty) {
+      if (mounted) setState(() => (_photoSheets.remove(sheet), _photoProblems.remove(sheet)));
+      return;
+    }
+    try {
+      final image = await PrintLayout.photoSheet([for (final e in photos) (e.value.bytes, e.value.qty)]);
+      if (mounted) {
+        setState(() {
+          _photoSheets[sheet] = image;
+          _photoProblems.remove(sheet);
+        });
+      }
+    } on ArgumentError catch (err) {
+      if (mounted) setState(() => (_photoSheets.remove(sheet), _photoProblems[sheet] = '${err.message}'));
+    }
+  }
+
+  /// A photo goes to another photo sheet (or a new one): only the sheet it leaves and the one it joins are made again.
+  void _movePhoto(String key, int sheet) {
+    final old = _items[key]!.page;
+    setState(() => _items[key]!.page = sheet);
+    _fitCopies(sheet);
+    _refresh(photos: {old, sheet});
+  }
+
+  /// Makes again only what changed: the given print pages and photo sheets. The others stay as they are.
+  Future<void> _refresh({Set<int> pages = const {}, Set<int> photos = const {}}) async {
+    for (final g in photos) {
+      await _rebuildPhoto(g);
+    }
+    for (final i in pages) {
       await _rebuild(i);
     }
   }
@@ -193,16 +258,10 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
         if (front != null || back != null) entries.add(PageEntry.card(n, front, back));
       }
       for (final e in mine) {
-        if (e.key.startsWith('photo')) entries.add(PageEntry.photo(e.value.bytes));
-      }
-      for (final e in mine) {
         if (e.key.startsWith('document')) entries.add(PageEntry.document(e.value.bytes));
       }
       final sheets = await PrintLayout.page(entries, page.paper,
-          photoSize: photoSizes[page.photoSize]!,
-          photoCopies: page.photoCopies,
-          documentSize: page.documentSize,
-          documentCopies: page.documentCopies);
+          documentSize: page.documentSize);
       if (mounted) setState(() => page.sheets = sheets);
     } on ArgumentError catch (e) {
       if (mounted) setState(() => (page.sheets = [], page.problem = '${e.message}'));
@@ -223,27 +282,9 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
     }
   }
 
-  Widget _copiesField(TextEditingController c, String label, void Function(int) set, int index) => SizedBox(
-        width: 160,
-        child: TextField(
-          controller: c,
-          keyboardType: TextInputType.number,
-          decoration: InputDecoration(labelText: label, isDense: true),
-          onChanged: (v) {
-            final n = int.tryParse(v);
-            if (n != null && n >= 1 && n <= 200) {
-              set(n);
-              _rebuild(index);
-            }
-          },
-        ),
-      );
-
   Widget _pageCard(ThemeData theme, int index, double width) {
     final page = _pages[index];
     final mine = _on(index);
-    final hasCard = mine.any((e) => e.key.startsWith('card'));
-    final hasPhoto = mine.any((e) => e.key.startsWith('photo'));
     final hasDocument = mine.any((e) => e.key.startsWith('document'));
     return Card(
       child: Padding(
@@ -260,17 +301,6 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
           if (mine.isNotEmpty) ...[
             const SizedBox(height: 12),
             Wrap(spacing: 16, runSpacing: 12, crossAxisAlignment: WrapCrossAlignment.center, children: [
-              if (hasPhoto) ...[
-                DropdownButton<String>(
-                  value: page.photoSize,
-                  items: [for (final k in photoSizes.keys) DropdownMenuItem(value: k, child: Text('Photo: $k'))],
-                  onChanged: (v) {
-                    setState(() => page.photoSize = v!);
-                    _rebuild(index);
-                  },
-                ),
-                _copiesField(page.photoCopiesText, 'Copies of each photo', (n) => page.photoCopies = n, index),
-              ],
               if (hasDocument) ...[
                 DropdownButton<String>(
                   value: page.documentSize,
@@ -280,15 +310,8 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
                     _rebuild(index);
                   },
                 ),
-                _copiesField(page.documentCopiesText, 'Copies of each document', (n) => page.documentCopies = n, index),
               ],
             ]),
-            if (hasCard)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Text('Cards: front and back of a card number side by side at real size (85.6 × 54 mm), thin cut lines.',
-                    style: theme.textTheme.bodySmall),
-              ),
             const SizedBox(height: 8),
             if (page.busy) const LinearProgressIndicator(),
             if (page.problem != null) Text(page.problem!, style: TextStyle(color: theme.colorScheme.error)),
@@ -319,6 +342,189 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
     );
   }
 
+  /// A picture to click: it opens the editor (crop, turn, straighten, colours).
+  Widget _thumb(String key, {double width = 130}) {
+    final item = _items[key]!;
+    return Tooltip(
+      message: 'Edit ${item.label}',
+      child: InkWell(
+        onTap: () => _edit(key),
+        child: Container(
+          width: width,
+          height: 90,
+          decoration: BoxDecoration(border: Border.all(color: Theme.of(context).dividerColor)),
+          child: Stack(children: [
+            Positioned.fill(child: Image.memory(item.bytes, fit: BoxFit.contain)),
+            const Positioned(right: 2, top: 2, child: Icon(Icons.edit, size: 14, color: Colors.black45)),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  /// Opens the editor for a piece; the edited picture replaces it and the sheets are made again.
+  Future<void> _edit(String key) async {
+    final item = _items[key]!;
+    final edited = await showDialog<Uint8List>(
+      context: context,
+      barrierDismissible: false,
+      // A photo's crop is always the 35 x 45 mm shape.
+      builder: (_) => PieceEditDialog(bytes: item.bytes, title: item.label, aspect: _isPhoto(key) ? photoWidthMm / photoHeightMm : null),
+    );
+    if (edited == null || !mounted) return;
+    setState(() => _items[key] = _Item(item.label, edited, item.page, item.qty));
+    await _refresh(pages: _isPhoto(key) ? {} : {item.page}, photos: _isPhoto(key) ? {item.page} : {});
+  }
+
+  /// The page and paper choice of a page (cards and documents): shared by the pieces on that page.
+  List<Widget> _pageChoice(String key) {
+    final item = _items[key]!;
+    return [
+      DropdownButton<int>(
+        isDense: true,
+        isExpanded: true,
+        value: item.page,
+        items: [
+          for (var i = 0; i < _pages.length; i++) DropdownMenuItem(value: i, child: Text('On page ${i + 1}')),
+          const DropdownMenuItem(value: -1, child: Text('+ Add a page')),
+        ],
+        onChanged: (v) {
+          if (v == -1) {
+            // A new page, and this piece goes on it.
+            _addPage();
+            _movePiece(key, _pages.length - 1);
+          } else {
+            _movePiece(key, v!);
+          }
+        },
+      ),
+      // The paper of the page this piece is on (all pieces of a page share it).
+      SegmentedButton<String>(
+        showSelectedIcon: false,
+        style: const ButtonStyle(visualDensity: VisualDensity.compact),
+        segments: const [ButtonSegment(value: 'A4', label: Text('A4')), ButtonSegment(value: 'A3', label: Text('A3'))],
+        selected: {_pages[item.page].paper},
+        onSelectionChanged: (s) {
+          setState(() => _pages[item.page].paper = s.first);
+          _rebuild(item.page);
+        },
+      ),
+    ];
+  }
+
+  /// Card n: front and back together, one page choice and one paper choice.
+  Widget _cardTile(ThemeData theme, int n) {
+    final front = _key('card$n', 'Front'), back = _key('card$n', 'Back');
+    final any = _items.containsKey(front) ? front : back; // the page lives on both sides
+    Widget side(String key, String name) => SizedBox(
+          width: 130,
+          child: Column(children: [
+            if (_items.containsKey(key)) ...[
+              _thumb(key),
+              Row(children: [
+                Expanded(child: Text(name, style: theme.textTheme.bodySmall)),
+                IconButton(
+                  tooltip: 'Remove',
+                  iconSize: 16,
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.close),
+                  onPressed: () => _remove(key),
+                ),
+              ]),
+            ] else
+              Container(
+                height: 90,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(border: Border.all(color: theme.dividerColor, style: BorderStyle.solid)),
+                child: Text('No $name yet', style: theme.textTheme.bodySmall),
+              ),
+          ]),
+        );
+    return SizedBox(
+      width: 280,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('Card $n', style: theme.textTheme.titleSmall),
+        const SizedBox(height: 4),
+        Row(children: [side(front, 'Front'), const SizedBox(width: 12), side(back, 'Back')]),
+        ..._pageChoice(any),
+      ]),
+    );
+  }
+
+  /// A photo or a document.
+  Widget _singleTile(ThemeData theme, MapEntry<String, _Item> e) => SizedBox(
+        width: 150,
+        child: Column(children: [
+          _thumb(e.key, width: 150),
+          Row(children: [
+            Expanded(child: Text(e.value.label, style: theme.textTheme.bodySmall, overflow: TextOverflow.ellipsis)),
+            IconButton(
+              tooltip: 'Remove',
+              iconSize: 16,
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.close),
+              onPressed: () => _remove(e.key),
+            ),
+          ]),
+          if (_isPhoto(e.key)) ...[
+            // A photo prints on a 4 x 6 inch sheet (35 x 45 mm); photos can share a sheet.
+            DropdownButton<int>(
+              isDense: true,
+              isExpanded: true,
+              value: e.value.page,
+              items: [
+                for (var g = 0; g <= _items.entries.where((x) => _isPhoto(x.key)).fold<int>(0, (m, x) => x.value.page > m ? x.value.page : m); g++)
+                  DropdownMenuItem(value: g, child: Text('On photo sheet ${g + 1}')),
+                const DropdownMenuItem(value: -1, child: Text('+ New photo sheet')),
+              ],
+              onChanged: (v) {
+                if (v == -1) {
+                  final next = _items.entries.where((x) => _isPhoto(x.key)).fold<int>(0, (m, x) => x.value.page > m ? x.value.page : m) + 1;
+                  _movePhoto(e.key, next);
+                } else {
+                  _movePhoto(e.key, v!);
+                }
+              },
+            ),
+            SegmentedButton<int>(
+              showSelectedIcon: false,
+              style: const ButtonStyle(visualDensity: VisualDensity.compact),
+              segments: const [ButtonSegment(value: 4, label: Text('4 copies')), ButtonSegment(value: 8, label: Text('8 copies'))],
+              selected: {e.value.qty},
+              onSelectionChanged: (v) {
+                setState(() => e.value.qty = v.first);
+                _rebuildPhoto(e.value.page);
+              },
+            ),
+          ] else
+            ..._pageChoice(e.key),
+        ]),
+      );
+
+  /// One photo sheet (4 x 6 inch) as a column of its own after the pages.
+  Widget _photoCard(ThemeData theme, double width, int g) => Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Photo sheet ${g + 1} (4 x 6 inch)', style: theme.textTheme.titleMedium),
+            const SizedBox(height: 4),
+            Text(_photosOn(g).map((e) => '${e.value.label} × ${e.value.qty}').join(' + '), style: theme.textTheme.bodySmall),
+            if (_photoProblems[g] != null) Text(_photoProblems[g]!, style: TextStyle(color: theme.colorScheme.error)),
+            if (_photoSheets[g] != null) ...[
+              const SizedBox(height: 8),
+              AspectRatio(
+                aspectRatio: photoPaperSize.$1 / photoPaperSize.$2,
+                child: Container(
+                  decoration: BoxDecoration(border: Border.all(color: theme.dividerColor), boxShadow: const [BoxShadow(blurRadius: 4, color: Colors.black12)]),
+                  child: Image.memory(_photoSheets[g]!, fit: BoxFit.contain),
+                ),
+              ),
+            ],
+          ]),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -344,10 +550,15 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
                 OutlinedButton.icon(
                   onPressed: _busy
                       ? null
-                      : () {
-                          setState(() => _items.clear());
-                          _rebuildAll();
-                        },
+                      : () => setState(() {
+                            _items.clear();
+                            _photoSheets.clear();
+                            _photoProblems.clear();
+                            for (final p in _pages) {
+                              p.sheets = [];
+                              p.problem = null;
+                            }
+                          }),
                   icon: const Icon(Icons.clear_all),
                   label: const Text('Clear all'),
                 ),
@@ -355,57 +566,14 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
             if (_busy) const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator()),
             if (_items.isNotEmpty) ...[
               const SizedBox(height: 12),
-              Wrap(spacing: 12, runSpacing: 12, children: [
+              Text('Click a picture to edit it: crop, turn, straighten, colour correction.', style: theme.textTheme.bodySmall),
+              const SizedBox(height: 8),
+              Wrap(spacing: 12, runSpacing: 12, crossAxisAlignment: WrapCrossAlignment.start, children: [
+                // A card's two sides are one tile: one page and one paper choice for the card.
+                for (var n = 1; n <= _cards; n++)
+                  if (_items.containsKey(_key('card$n', 'Front')) || _items.containsKey(_key('card$n', 'Back'))) _cardTile(theme, n),
                 for (final e in _ordered)
-                  SizedBox(
-                    width: 150,
-                    child: Column(children: [
-                      Container(
-                        height: 90,
-                        decoration: BoxDecoration(border: Border.all(color: theme.dividerColor)),
-                        child: Image.memory(e.value.bytes, fit: BoxFit.contain),
-                      ),
-                      Row(children: [
-                        Expanded(child: Text(e.value.label, style: theme.textTheme.bodySmall, overflow: TextOverflow.ellipsis)),
-                        IconButton(
-                          tooltip: 'Remove',
-                          iconSize: 16,
-                          visualDensity: VisualDensity.compact,
-                          icon: const Icon(Icons.close),
-                          onPressed: () => _remove(e.key),
-                        ),
-                      ]),
-                      DropdownButton<int>(
-                        isDense: true,
-                        isExpanded: true,
-                        value: e.value.page,
-                        items: [
-                          for (var i = 0; i < _pages.length; i++) DropdownMenuItem(value: i, child: Text('On page ${i + 1}')),
-                          const DropdownMenuItem(value: -1, child: Text('+ Add a page')),
-                        ],
-                        onChanged: (v) {
-                          if (v == -1) {
-                            // A new page, and this piece goes on it.
-                            _addPage();
-                            _movePiece(e.key, _pages.length - 1);
-                          } else {
-                            _movePiece(e.key, v!);
-                          }
-                        },
-                      ),
-                      // The paper of the page this piece is on (all pieces of a page share it).
-                      SegmentedButton<String>(
-                        showSelectedIcon: false,
-                        style: const ButtonStyle(visualDensity: VisualDensity.compact),
-                        segments: const [ButtonSegment(value: 'A4', label: Text('A4')), ButtonSegment(value: 'A3', label: Text('A3'))],
-                        selected: {_pages[e.value.page].paper},
-                        onSelectionChanged: (s) {
-                          setState(() => _pages[e.value.page].paper = s.first);
-                          _rebuild(e.value.page);
-                        },
-                      ),
-                    ]),
-                  ),
+                  if (!e.key.startsWith('card')) _singleTile(theme, e),
               ]),
             ],
           ]),
@@ -421,7 +589,15 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
           spacing: gap,
           runSpacing: gap,
           crossAxisAlignment: WrapCrossAlignment.start,
-          children: [for (var i = 0; i < _pages.length; i++) SizedBox(width: width, child: _pageCard(theme, i, width))],
+          children: [
+            // Grouped by layout: the A4 pages, then the A3 pages, then the photos (4 x 6 inch) as the last column.
+            for (final paper in paperSizes.keys)
+              for (var i = 0; i < _pages.length; i++)
+                if (_pages[i].paper == paper) SizedBox(width: width, child: _pageCard(theme, i, width)),
+            // The photos come last, as the next column after the pages.
+            for (final g in ({..._photoSheets.keys, ..._photoProblems.keys}.toList()..sort()))
+              SizedBox(width: width, child: _photoCard(theme, width, g)),
+          ],
         );
       }),
       const SizedBox(height: 12),
@@ -435,10 +611,17 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
               icon: const Icon(Icons.print_outlined),
               label: Text('Print all $paper (${_sheetsOf(paper).length} sheet${_sheetsOf(paper).length == 1 ? '' : 's'})'),
             ),
-        if (_pages.any((p) => p.sheets.isNotEmpty) && widget.application.portalStage != 'Complete')
+        // The photos: one more document, on 4 x 6 inch paper.
+        if (_photoSheets.isNotEmpty)
+          FilledButton.icon(
+            onPressed: () => printSheets([for (final k in _photoSheets.keys.toList()..sort()) _photoSheets[k]!], photoPaper),
+            icon: const Icon(Icons.print_outlined),
+            label: Text('Print all 6×4 (${_photoSheets.length} sheet${_photoSheets.length == 1 ? '' : 's'})'),
+          ),
+        if ((_pages.any((p) => p.sheets.isNotEmpty) || _photoSheets.isNotEmpty) && widget.application.portalStage != 'Complete')
           OutlinedButton.icon(onPressed: _done, icon: const Icon(Icons.check_circle_outline), label: const Text('Printed - mark done')),
       ]),
-      if (_pages.any((p) => p.sheets.isNotEmpty))
+      if (_pages.any((p) => p.sheets.isNotEmpty) || _photoSheets.isNotEmpty)
         Padding(
           padding: const EdgeInsets.only(top: 8),
           child: Text('In the print window choose the printer, set scale to 100% (no "fit to page") and margins to none.',

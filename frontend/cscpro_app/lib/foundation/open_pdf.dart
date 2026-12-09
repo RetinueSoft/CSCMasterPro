@@ -1,6 +1,8 @@
 import 'dart:js_interop';
 import 'dart:typed_data';
 
+import 'print_layout.dart' show paperCss;
+
 @JS('Blob')
 extension type _Blob._(JSObject _) implements JSObject {
   external _Blob(JSArray<JSAny> parts, JSObject options);
@@ -36,7 +38,7 @@ void printSheets(List<Uint8List> pages, String paper) {
   ];
   final imgs = urls.map((u) => '<img src="$u" onload="loaded()">').join();
   final html = '<html><head><title>Print sheet</title><style>'
-      '@page { size: $paper portrait; margin: 0 }'
+      '@page { size: ${paperCss(paper)}; margin: 0 }'
       'html, body { margin: 0; padding: 0 }'
       'img { display: block; width: 100%; page-break-after: always; break-after: page }'
       'img:last-child { page-break-after: auto; break-after: auto }'

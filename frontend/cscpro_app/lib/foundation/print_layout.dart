@@ -1,16 +1,20 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 /// Paper sizes in millimetres (portrait).
 const paperSizes = {'A4': (210.0, 297.0), 'A3': (297.0, 420.0)};
 
-/// Passport photo sizes (mm): label -> (width, height).
-const photoSizes = {
-  '35 × 45 mm (passport)': (35.0, 45.0),
-  '2 × 2 inch (51 × 51 mm)': (50.8, 50.8),
-  '25 × 35 mm': (25.0, 35.0),
-  '20 × 25 mm (stamp)': (20.0, 25.0),
-};
+/// Photo paper: 4 × 6 inch ("6x4"), portrait. Photos print on it, not on A4 / A3.
+const photoPaper = '6×4';
+const photoPaperSize = (101.6, 152.4);
+
+/// The CSS page size for printing a sheet of this paper.
+String paperCss(String paper) => paper == photoPaper ? '4in 6in' : '$paper portrait';
+
+/// The passport photo: 35 × 45 mm (the only size).
+const photoWidthMm = 35.0;
+const photoHeightMm = 45.0;
 
 /// A real ID card (CR80): 85.6 × 54 mm.
 const cardWidthMm = 85.6;
@@ -21,11 +25,12 @@ double _px(double mm) => mm / 25.4 * _dpi;
 
 /// One placed picture on a sheet: the picture, where (mm from the top left of the paper) and how it fits.
 class _Placed {
-  _Placed(this.image, this.x, this.y, this.w, this.h, {this.cover = false, this.outline = false});
+  _Placed(this.image, this.x, this.y, this.w, this.h, {this.cover = false, this.outline = false, this.turned = false});
   final ui.Image image;
   final double x, y, w, h;
   final bool cover; // fill the box, cutting what overflows (photos); false: the whole picture, centred
   final bool outline; // a thin cut line round it
+  final bool turned; // the picture is turned a quarter clockwise inside the box (a portrait photo in a landscape cell)
 }
 
 /// A decoded picture to place.
@@ -39,20 +44,15 @@ class PageEntry {
   PageEntry.card(this.number, this.front, this.back)
       : kind = 'card',
         bytes = null;
-  PageEntry.photo(this.bytes)
-      : kind = 'photo',
-        number = 0,
-        front = null,
-        back = null;
   PageEntry.document(this.bytes)
       : kind = 'document',
         number = 0,
         front = null,
         back = null;
-  final String kind; // card / photo / document
+  final String kind; // card / document
   final int number; // card number
   final Uint8List? front, back; // card sides
-  final Uint8List? bytes; // photo or document
+  final Uint8List? bytes; // document
 }
 
 /// A rectangle block to place: one or two pictures laid inside it.
@@ -65,14 +65,11 @@ class _Block {
 /// Lays out [pictures] on sheets of [paper] and returns each sheet as a PNG (300 dpi).
 /// Throws [ArgumentError] when nothing can be placed.
 class PrintLayout {
-  /// One print page: the cards (front and back of a number merged side by side at real size), the photos
-  /// ([photoCopies] of each at [photoSize]) and the documents ([documentCopies] of each at [documentSize]),
+  /// One print page: the cards (front and back of a number merged side by side at real size) and the documents ([documentCopies] of each at [documentSize]),
   /// packed in rows on [paper]. Takes as many sheets as it needs.
   static Future<List<Uint8List>> page(
     List<PageEntry> entries,
     String paper, {
-    (double, double) photoSize = (35.0, 45.0),
-    int photoCopies = 1,
     String documentSize = 'Full page',
     int documentCopies = 1,
   }) async {
@@ -87,12 +84,6 @@ class PrintLayout {
           if (e.front != null) parts.add(_Placed(await decode(e.front!), 0, 0, cardWidthMm, cardHeightMm, outline: true));
           if (e.back != null) parts.add(_Placed(await decode(e.back!), both ? cardWidthMm + gap : 0, 0, cardWidthMm, cardHeightMm, outline: true));
           blocks.add(_Block(both ? cardWidthMm * 2 + gap : cardWidthMm, cardHeightMm, parts));
-        case 'photo':
-          final img = await decode(e.bytes!);
-          final (w, h) = photoSize;
-          for (var i = 0; i < photoCopies; i++) {
-            blocks.add(_Block(w, h, [_Placed(img, 0, 0, w, h, cover: true, outline: true)]));
-          }
         default:
           final img = await decode(e.bytes!);
           final fullW = pw - 2 * margin, fullH = ph - 2 * margin;
@@ -148,6 +139,37 @@ class PrintLayout {
     return _render(sheets, pw, ph);
   }
 
+  /// Most photos on one 4 x 6 inch sheet (2 across, 4 down).
+  static const photosPerSheet = 8;
+
+  /// One 4 x 6 inch sheet of one or more photos: each photo [qty] copies, turned a quarter so the portrait photo
+  /// fills a landscape cell. 2 across and up to 4 down, filled from the top left photo after photo (4 + 4 copies =
+  /// the first photo in the top two rows, the second in the next two). Throws when more than 8 are asked.
+  static Future<Uint8List> photoSheet(List<(Uint8List, int)> photos) async {
+    final (pw, ph) = photoPaperSize;
+    const cellW = photoHeightMm, cellH = photoWidthMm; // the photo is turned: its height runs across
+    const colGap = 4.0, rowGap = 2.5;
+    const margin = 2.4;
+    final cols = ((pw - 2 * 3.0 + colGap) / (cellW + colGap) + 1e-6).floor();
+    final rows = ((ph - 2 * margin + rowGap) / (cellH + rowGap) + 1e-6).floor();
+    if (cols < 1 || rows < 1) throw ArgumentError('The photo does not fit on 4 x 6 inch paper.');
+    final total = photos.fold<int>(0, (sum, p) => sum + p.$2);
+    if (total > cols * rows) throw ArgumentError('Only ${cols * rows} photos fit on one 4 x 6 inch sheet: lower the copies.');
+    if (total < 1) throw ArgumentError('Nothing to print on this sheet.');
+    final gridW = cols * cellW + (cols - 1) * colGap;
+    final left = (pw - gridW) / 2;
+    final placed = <_Placed>[];
+    var n = 0;
+    for (final (bytes, qty) in photos) {
+      final image = await decode(bytes);
+      for (var c = 0; c < qty; c++, n++) {
+        placed.add(_Placed(image, left + (n % cols) * (cellW + colGap), margin + (n ~/ cols) * (cellH + rowGap), cellW, cellH,
+            cover: true, outline: true, turned: true));
+      }
+    }
+    return (await _render([placed], pw, ph)).single;
+  }
+
   static double _min(double a, double b) => a < b ? a : b;
 
   static Future<List<Uint8List>> _render(List<List<_Placed>> pages, double pw, double ph) async {
@@ -162,9 +184,11 @@ class PrintLayout {
       for (final p in page) {
         final dst = ui.Rect.fromLTWH(_px(p.x), _px(p.y), _px(p.w), _px(p.h));
         var src = ui.Rect.fromLTWH(0, 0, p.image.width.toDouble(), p.image.height.toDouble());
+        // A turned picture is drawn in a frame turned a quarter clockwise: its width runs along the box height.
+        final frameW = p.turned ? p.h : p.w, frameH = p.turned ? p.w : p.h;
         if (p.cover) {
           // Keep the picture's proportions: cut the overflow equally from both sides.
-          final boxRatio = p.w / p.h, imgRatio = src.width / src.height;
+          final boxRatio = frameW / frameH, imgRatio = src.width / src.height;
           if (imgRatio > boxRatio) {
             final cut = src.width - src.height * boxRatio;
             src = ui.Rect.fromLTWH(cut / 2, 0, src.width - cut, src.height);
@@ -173,7 +197,15 @@ class PrintLayout {
             src = ui.Rect.fromLTWH(0, cut / 2, src.width, src.height - cut);
           }
         }
-        canvas.drawImageRect(p.image, src, dst, paint);
+        if (p.turned) {
+          canvas.save();
+          canvas.translate(dst.center.dx, dst.center.dy);
+          canvas.rotate(math.pi / 2);
+          canvas.drawImageRect(p.image, src, ui.Rect.fromCenter(center: ui.Offset.zero, width: dst.height, height: dst.width), paint);
+          canvas.restore();
+        } else {
+          canvas.drawImageRect(p.image, src, dst, paint);
+        }
         if (p.outline) {
           canvas.drawRect(
               dst,

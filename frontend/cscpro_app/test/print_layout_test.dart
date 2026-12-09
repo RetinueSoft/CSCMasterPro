@@ -13,16 +13,13 @@ Future<Uint8List> _png(int w, int h, int color) async {
 }
 
 void main() {
-  test('a page with a card pair, photos and a document packs them on A4 sheets', () async {
+  test('a page with a card pair and a document packs them on A4 sheets', () async {
     final card = await _png(400, 252, 0xFF336699);
-    final photo = await _png(350, 450, 0xFF993333);
     final doc = await _png(1000, 1400, 0xFF339933);
 
     final sheets = await PrintLayout.page(
-      [PageEntry.card(1, card, card), PageEntry.photo(photo), PageEntry.document(doc)],
+      [PageEntry.card(1, card, card), PageEntry.document(doc)],
       'A4',
-      photoSize: photoSizes.values.first,
-      photoCopies: 6,
       documentSize: 'Quarter page',
       documentCopies: 1,
     );
@@ -31,15 +28,22 @@ void main() {
     expect(sheets.first.sublist(1, 4), [0x50, 0x4E, 0x47]); // PNG
   });
 
-  test('many photos spill onto more sheets and a document can be full page', () async {
-    final photo = await _png(350, 450, 0xFF993333);
+  test('a document can be full page and copies take more sheets', () async {
     final doc = await _png(1000, 1400, 0xFF339933);
-
-    final many = await PrintLayout.page([PageEntry.photo(photo)], 'A4', photoSize: (35.0, 45.0), photoCopies: 60);
     final full = await PrintLayout.page([PageEntry.document(doc)], 'A4', documentCopies: 2);
+    expect(full.length, 2);
+  });
 
-    expect(many.length, 3); // 4 across x 5 down = 20 photos a sheet
-    expect(full.length, 2); // two full-page copies = two sheets
+  test('a photo sheet is 4 x 6 inch: one photo 4 or 8, two photos 4 + 4, and more than 8 is refused', () async {
+    final photo = await _png(350, 450, 0xFF993333);
+    final other = await _png(350, 450, 0xFF339933);
+    final eight = await PrintLayout.photoSheet([(photo, 8)]);
+    final four = await PrintLayout.photoSheet([(photo, 4)]);
+    final two = await PrintLayout.photoSheet([(photo, 4), (other, 4)]);
+    for (final sheet in [eight, four, two]) {
+      expect(sheet.sublist(1, 4), [0x50, 0x4E, 0x47]);
+    }
+    expect(PrintLayout.photoSheet([(photo, 5), (other, 4)]), throwsArgumentError); // 9 do not fit
   });
 
   test('an empty page is refused', () async {
