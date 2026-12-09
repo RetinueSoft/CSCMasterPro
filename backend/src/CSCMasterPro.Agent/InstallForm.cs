@@ -106,8 +106,10 @@ public sealed class InstallForm : Form
 
         MessageBox.Show(this,
             "CSCMasterPro Agent is installed and running in the tray (next to the clock).\n\n" +
-            "It starts by itself when Windows starts. To start it by hand: Start menu > CSCMasterPro Agent.",
-            "CSCMasterPro Agent", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            "It starts by itself when Windows starts. To start it by hand: Start menu > CSCMasterPro Agent." +
+            (EdgeCheck.IsInstalled() ? "" :
+                "\n\nMicrosoft Edge was NOT found on this PC. The e-Sevai robot opens Edge here, so install Microsoft Edge before using it."),
+            "CSCMasterPro Agent", MessageBoxButtons.OK, EdgeCheck.IsInstalled() ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
         DialogResult = DialogResult.OK;
     }
 

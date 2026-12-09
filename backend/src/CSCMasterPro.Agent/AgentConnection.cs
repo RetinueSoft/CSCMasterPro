@@ -1,15 +1,17 @@
 using System.Reflection;
 using CSCMasterPro.Domain.Dtos;
+using CSCMasterPro.Infrastructure.Robots;
 using Microsoft.AspNetCore.SignalR.Client;
 
 namespace CSCMasterPro.Agent;
 
 /// The agent's one outgoing connection to the server (SignalR over HTTPS / WebSocket).
-/// The server calls PickAndRead, View, Delete and SetFolder over it; nothing listens on this PC.
+/// The server calls PickAndRead, View, Delete, SetFolder and Robot over it; nothing listens on this PC.
 public sealed class AgentConnection : IAsyncDisposable
 {
     private readonly AgentSettings _settings;
     private readonly HubConnection _hub;
+    private readonly RobotCommandHost _robot;
     private readonly CancellationTokenSource _stop = new();
 
     public event Action<string>? StateChanged;
@@ -18,10 +20,11 @@ public sealed class AgentConnection : IAsyncDisposable
     public static string Version { get; } =
         Assembly.GetExecutingAssembly().GetName().Version?.ToString(3) ?? "0.0.0";
 
-    public AgentConnection(AgentSettings settings, IAgentUi ui)
+    public AgentConnection(AgentSettings settings, IAgentUi ui, RobotCommandHost robot)
     {
         _settings = settings;
-        var url = $"{settings.ServerUrl.TrimEnd('/')}/hubs/agent?key={Uri.EscapeDataString(settings.Key)}";
+        _robot = robot;
+        var url = $"{settings.ServerUrl.TrimEnd('/')}/hubs/agent?key={Uri.EscapeDataString(settings.Key)}&agent={Uri.EscapeDataString(settings.AgentId)}";
         _hub = new HubConnectionBuilder()
             .WithUrl(url)
             .WithAutomaticReconnect(new ForeverRetry())
@@ -31,6 +34,8 @@ public sealed class AgentConnection : IAsyncDisposable
         _hub.On<AgentPickRequest, AgentReading>("PickAndRead", ui.PickAndReadAsync);
         _hub.On<AgentViewRequest>("View", ui.View);
         _hub.On<string>("Delete", ui.Delete);
+        // The e-Sevai robot: one step per call, run here with this PC's Edge (docs/shop-agent.md).
+        _hub.On<RobotCommand, RobotReply>("Robot", command => _robot.ExecuteAsync(command, _stop.Token));
         _hub.On<string, AgentInfo>("SetFolder", async folder =>
         {
             var info = ui.SetFolder(folder);
@@ -43,7 +48,7 @@ public sealed class AgentConnection : IAsyncDisposable
         _hub.Closed += async _ => { Set("Disconnected"); await StartAsync(); };
     }
 
-    public AgentInfo Info => new(Environment.MachineName, _settings.Folder, LocalStore.IsWritable(_settings.Folder), Version);
+    public AgentInfo Info => new(Environment.MachineName, _settings.Folder, LocalStore.IsWritable(_settings.Folder), Version, _robot.HasBrowser, true);
 
     /// Connects, retrying every 10 seconds until the server answers (or the agent exits).
     public async Task StartAsync()
@@ -66,7 +71,19 @@ public sealed class AgentConnection : IAsyncDisposable
         }
     }
 
-    public Task HelloAsync() => _hub.State == HubConnectionState.Connected ? _hub.InvokeAsync("Hello", Info) : Task.CompletedTask;
+    public async Task HelloAsync()
+    {
+        if (_hub.State != HubConnectionState.Connected) return;
+        // The server answers with the id and name it knows this agent by (a per-PC key has its own id).
+        var identity = await _hub.InvokeAsync<AgentIdentity?>("Hello", Info);
+        if (identity is null) return;
+        if (_settings.AgentId != identity.Id.ToString() || _settings.Label != identity.Label)
+        {
+            _settings.AgentId = identity.Id.ToString();
+            _settings.Label = identity.Label;
+            _settings.Save();
+        }
+    }
 
     /// Read again from the viewer: the server stores the new details.
     public Task<string?> SendRereadAsync(Guid applicationId, Guid jobDocumentId, AgentReading reading) =>

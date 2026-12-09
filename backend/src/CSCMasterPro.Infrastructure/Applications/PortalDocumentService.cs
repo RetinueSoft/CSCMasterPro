@@ -1,10 +1,10 @@
 using CSCMasterPro.Domain.Common;
 using CSCMasterPro.Domain.Dtos;
 using CSCMasterPro.Domain.Entities;
+using CSCMasterPro.Infrastructure.Agents;
 using CSCMasterPro.Infrastructure.Documents;
 using CSCMasterPro.Infrastructure.Robots;
 using CSCMasterPro.Infrastructure.Security;
-using CSCMasterPro.Infrastructure.Storage;
 using SkiaSharp;
 
 namespace CSCMasterPro.Infrastructure.Applications;
@@ -14,7 +14,7 @@ namespace CSCMasterPro.Infrastructure.Applications;
 /// picture) and its document number; the operator checks the list and presses Upload.
 /// Payment stays with the operator.
 public class PortalDocumentService(
-    CscDbContext db, ApplicationService applications, PortalRobotService robot, StorageOptions storage)
+    CscDbContext db, ApplicationService applications, IPortalRobot robot, IShopAgent agent)
 {
     /// e-Sevai takes pdf, jpeg, jpg, gif, png; a document up to 200 KB and a photo (35 x 45 mm) up to 50 KB.
     /// A little under the limit, to be safe.
@@ -88,11 +88,9 @@ public class PortalDocumentService(
     public async Task<OperationResult<PortalDocumentsDto>> UploadAsync(Guid applicationId, PortalUploadRequest r, Guid userId, CancellationToken ct)
     {
         var results = new List<string>();
-        var tmp = Path.Combine(storage.Root, "tmp");
-        Directory.CreateDirectory(tmp);
         foreach (var item in r.Items.Where(i => i.UploadIds.Count > 0))
         {
-            var files = new List<(byte[] Content, string FileName)>();
+            var files = new List<RobotFile>();
             foreach (var id in item.UploadIds)
                 if (await applications.FileForPortalAsync(applicationId, id, ct) is { } f) files.Add(f);
             if (files.Count == 0)
@@ -100,28 +98,12 @@ public class PortalDocumentService(
                 results.Add($"{item.PortalText}: the file is missing on this PC.");
                 continue;
             }
-            var photo = IsPhoto(item.PortalText);
-            var (content, ext) = Prepare(files, photo ? PhotoMaxBytes : DocumentMaxBytes, photo, ParseCrop(item.Crop));
-            if (content is null)
-            {
-                results.Add($"{item.PortalText}: {ext}");
-                continue;
-            }
-            // Kept a day (for looking at what was sent), then removed.
-            foreach (var old in Directory.GetFiles(tmp).Where(f => File.GetCreationTimeUtc(f) < DateTime.UtcNow.AddDays(-1))) File.Delete(old);
-            var path = Path.GetFullPath(Path.Combine(tmp, $"{new string(item.PortalText.Where(char.IsLetter).Take(12).ToArray())}-{Guid.NewGuid():N}{ext}"));
-            await File.WriteAllBytesAsync(path, content, ct);
-            try
-            {
-                var up = await robot.UploadDocumentAsync(item.PortalText, item.DocumentNumber?.Trim() ?? "", path, ct);
-                results.Add(up.Value ?? up.Error ?? item.PortalText);
-                if (up.Status == ResultStatus.Success)
-                    db.Audit(userId, "portal.document_uploaded", note: $"application {applicationId}: {item.PortalText}");
-            }
-            finally
-            {
-                // not deleted at once: see tmp folder note above
-            }
+            // The Shop Agent makes the one file (joined, made small, a photo cropped to 35 x 45) from its own
+            // images on the shop PC and uploads it; only the result comes back.
+            var up = await robot.UploadDocumentAsync(item.PortalText, item.DocumentNumber?.Trim() ?? "", files, item.Crop, ct);
+            results.Add(up.Value ?? up.Error ?? item.PortalText);
+            if (up.Status == ResultStatus.Success)
+                db.Audit(userId, "portal.document_uploaded", note: $"application {applicationId}: {item.PortalText}");
         }
         await db.SaveChangesAsync(ct);
         var plan = await PlanAsync(applicationId, userId, ct);
@@ -183,20 +165,21 @@ public class PortalDocumentService(
 
     /// The file exactly as it would go to e-Sevai (joined, made small, a photo cropped to 35 x 45),
     /// for the operator to check. raw: the picture as it is (a photo's whole picture, to place its frame).
-    public async Task<OperationResult<(byte[] Content, string ContentType)>> PreviewAsync(
+    /// A picture made from the Shop Agent's own images is NOT sent here: it stays on the shop PC and the
+    /// agent opens it in its own window (Path); only a copy the server keeps itself comes back as bytes.
+    public async Task<OperationResult<RobotPreview>> PreviewAsync(
         Guid applicationId, IReadOnlyList<Guid> uploadIds, string? portalText, string? crop, bool raw, CancellationToken ct)
     {
-        var files = new List<(byte[] Content, string FileName)>();
+        var files = new List<RobotFile>();
         foreach (var id in uploadIds)
             if (await applications.FileForPortalAsync(applicationId, id, ct) is { } f) files.Add(f);
-        if (files.Count == 0) return OperationResult<(byte[], string)>.NotFound("The file is missing on this PC.");
-        var photo = portalText is not null && IsPhoto(portalText);
-        var (content, ext) = raw
-            ? Prepare(files, 1500 * 1024, false, null, maxWidth: 2000)
-            : Prepare(files, photo ? PhotoMaxBytes : DocumentMaxBytes, photo, ParseCrop(crop));
-        return content is null
-            ? OperationResult<(byte[], string)>.Invalid(ext)
-            : OperationResult<(byte[], string)>.Success((content, ext == ".pdf" ? "application/pdf" : "image/jpeg"));
+        if (files.Count == 0) return OperationResult<RobotPreview>.NotFound("The file is missing on this PC.");
+        var made = await robot.PreviewDocumentAsync(files, portalText, crop, raw, ct);
+        if (made.Status != ResultStatus.Success || made.Value!.Path is not { } path) return made;
+        // Made on the shop PC from its own images: open it in the agent's window there.
+        await agent.ViewAsync(new AgentViewRequest(applicationId, uploadIds[0], path, $"Checking: {portalText ?? "document"}", null, false), ct);
+        return OperationResult<RobotPreview>.Conflict(
+            "The picture e-Sevai will get is open in the Shop Agent window on the shop PC (the images stay on that PC). Check it there.");
     }
 
     public static (byte[]? Content, string Ext) Prepare(IReadOnlyList<(byte[] Content, string FileName)> files) =>

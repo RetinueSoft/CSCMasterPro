@@ -53,6 +53,8 @@ public static class ApplicationEndpoints
         // Step 1 done: the operator pressed Complete after all documents are uploaded.
         group.MapPost("/{id:guid}/documents/complete", async (Guid id, HttpContext http, ApplicationService s, CancellationToken ct) =>
             (await s.CompleteDocumentsAsync(id, http.User.UserId(), ct)).ToHttpResult());
+        group.MapPut("/{id:guid}/mobile", async (Guid id, MobileRequest r, ApplicationService s, CancellationToken ct) =>
+            (await s.SetMobileAsync(id, r.Mobile, ct)).ToHttpResult());
 
         // A scanned page with several proofs: find the cards on it, then cut the checked pieces into their slots.
         group.MapPost("/{id:guid}/scan-page/find", async (Guid id, IFormFile file, ScanPageService s, CancellationToken ct) =>
@@ -126,8 +128,8 @@ public static class ApplicationEndpoints
             var list = ids.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .Select(x => Guid.TryParse(x, out var g) ? g : Guid.Empty).Where(g => g != Guid.Empty).ToList();
             var result = await s.PreviewAsync(id, list, doc, crop, raw == true, ct);
-            return result.Status == ResultStatus.Success
-                ? Results.File(result.Value.Content, result.Value.ContentType)
+            return result.Status == ResultStatus.Success && result.Value!.Content is { } picture
+                ? Results.File(picture, result.Value.ContentType)
                 : result.ToHttpResult();
         });
         group.MapGet("/{id:guid}/portal-documents/self-declaration", async (Guid id, HttpContext http, PortalDocumentService s, CancellationToken ct) =>

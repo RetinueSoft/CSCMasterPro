@@ -1,6 +1,4 @@
-import 'dart:typed_data';
 
-import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../application/providers.dart';
@@ -27,10 +25,10 @@ class AgentInstallerRepository {
   Future<AgentInstallerInfo> info() =>
       _api.call((d) => d.get('/api/agent/installer/info'), (data) => AgentInstallerInfo.fromJson(data));
 
-  Future<Uint8List> download() => _api.call(
-      (d) => d.get('/api/agent/installer',
-          options: Options(responseType: ResponseType.bytes, receiveTimeout: const Duration(minutes: 10))),
-      (data) => Uint8List.fromList(data as List<int>));
+  /// A short-lived link the browser downloads the installer by (streamed to disk, resumable).
+  Future<String> downloadLink() => _api.call(
+      (d) => d.post('/api/agent/installer/ticket'),
+      (data) => '$apiBaseUrl/api/agent/installer/file?ticket=${data['ticket']}');
 }
 
 final agentInstallerRepositoryProvider = Provider((ref) => AgentInstallerRepository(ref.watch(apiClientProvider)));

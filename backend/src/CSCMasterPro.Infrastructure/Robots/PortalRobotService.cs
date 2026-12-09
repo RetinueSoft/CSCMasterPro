@@ -24,25 +24,31 @@ public class PortalRobotOptions
     public string Channel { get; set; } = "msedge";
     /// Hidden browser: the operator only sees the CAPTCHA picture in our app.
     public bool Headless { get; set; } = true;
+    /// true (the Shop Agent): "hidden" is a real Edge window placed off-screen instead of a headless browser.
+    /// "Show browser window" then only moves that same window onto the screen, so the e-Sevai login is not lost
+    /// (a new browser would need a new login: the portal's pages cannot be reloaded mid-flow).
+    public bool HiddenIsOffscreen { get; set; }
     /// Browser profile (keeps the portal session between runs). Under the data folder.
     public string ProfileDir { get; set; } = "data/robot-profile";
     /// Where the operator's Hidden / Visible choice is saved (survives restarts).
     public string? ModeFile { get; set; }
 }
 
-/// Logs in to a portal in a HIDDEN browser on this PC. It types the user ID and password
+/// Runs inside the Shop Agent on the shop PC (RobotCommandHost); the server sends each step
+/// (AgentPortalRobot). Logs in to a portal in a HIDDEN browser on this PC. It types the user ID and password
 /// saved in Config, takes a picture of the CAPTCHA and shows it in our app; the OPERATOR
 /// reads it and types the letters in our app, and the robot puts them in and presses
 /// Login. The robot never reads or solves the CAPTCHA itself. A wrong CAPTCHA (or any
 /// message the portal shows) comes back with a new picture. "Show browser" reopens the
 /// same page in a visible window for anything unexpected.
-public sealed partial class PortalRobotService(IServiceScopeFactory scopes, PortalRobotOptions options, ILogger<PortalRobotService> logger)
+public sealed partial class PortalRobotService(IServiceScopeFactory? scopes, PortalRobotOptions options, ILogger<PortalRobotService> logger)
     : IAsyncDisposable
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private IPlaywright? _playwright;
     private IBrowserContext? _context;
     private bool _contextVisible;
+    private bool _contextOffscreen;        // a real window parked off-screen (HiddenIsOffscreen), not headless
     private string? _userAgent;            // normal Edge user agent (without "Headless")
     private RobotStatus _status = new("", RobotState.NotStarted, "Not started.", DateTimeOffset.UtcNow);
     private byte[]? _captcha;
@@ -68,6 +74,7 @@ public sealed partial class PortalRobotService(IServiceScopeFactory scopes, Port
         set
         {
             _hidden = value;
+            _windowShown = false;
             if (options.ModeFile is { } f)
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(f))!);
@@ -76,6 +83,8 @@ public sealed partial class PortalRobotService(IServiceScopeFactory scopes, Port
         }
     }
     private bool? _hidden;
+    private const int OffscreenX = -32000, OffscreenY = -32000;
+    private bool _windowShown;   // the operator opened the window with "Show browser window": keep it visible
 
     /// The portal's main window (Page may be a service form opened in a new window).
     private IPage? _mainPage;
@@ -92,6 +101,8 @@ public sealed partial class PortalRobotService(IServiceScopeFactory scopes, Port
         if (!PortalCatalog.LoginMaps.TryGetValue(portalKey, out var map))
             return OperationResult<RobotStatus>.NotFound("The robot cannot log in to this portal yet.");
 
+        if (scopes is null)
+            return OperationResult<RobotStatus>.Conflict("This robot has no saved logins: the server sends them (AgentPortalRobot).");
         OperationResult<PortalCredentials> creds;
         using (var scope = scopes.CreateScope())
             creds = await scope.ServiceProvider.GetRequiredService<SettingsService>()
@@ -119,7 +130,8 @@ public sealed partial class PortalRobotService(IServiceScopeFactory scopes, Port
             _map = map;
             _creds = creds;
             Set(portalKey, RobotState.Opening, "Opening the login page…");
-            var page = await PageAsync(Hidden);
+            // Once the operator has asked to see the window (Show browser window), it stays visible for that session: until the operator closes the window, the agent restarts or the mode is changed in Config.
+            var page = await PageAsync(Hidden && !_windowShown);
 
             // The saved address may be the site's home page: fall back to the recorded login page.
             var url = string.IsNullOrWhiteSpace(creds.LoginUrl) ? map.LoginUrl : creds.LoginUrl;
@@ -460,14 +472,45 @@ public sealed partial class PortalRobotService(IServiceScopeFactory scopes, Port
                 await page.BringToFrontAsync();
                 return OperationResult<RobotStatus>.Success(_status);
             }
+            if (_contextOffscreen && _context is not null)
+            {
+                // The same window, brought onto the screen: nothing is reloaded, the login stays.
+                var cdp = await _context.NewCDPSessionAsync(page);
+                var win = await cdp.SendAsync("Browser.getWindowForTarget");
+                var windowId = win!.Value.GetProperty("windowId").GetInt32();
+                await cdp.SendAsync("Browser.setWindowBounds", new Dictionary<string, object>
+                {
+                    ["windowId"] = windowId,
+                    ["bounds"] = new Dictionary<string, object> { ["left"] = 40, ["top"] = 20, ["width"] = 1366, ["height"] = 800, ["windowState"] = "normal" },
+                });
+                await cdp.DetachAsync();
+                _contextVisible = true;
+                _contextOffscreen = false;
+                _windowShown = true;
+                await page.BringToFrontAsync();
+                var loggedIn = _status.State == RobotState.LoggedIn;
+                return OperationResult<RobotStatus>.Success(loggedIn
+                    ? Set(portalKey, RobotState.LoggedIn, "The e-Sevai window is on the screen (look for it on the taskbar if it is hidden). You are still logged in.")
+                    : Set(portalKey, _status.State, _status.Message + " The e-Sevai window is on the screen: you can type there too."));
+            }
             var url = page.Url;
+            var wasLoggedIn = _status.State == RobotState.LoggedIn;   // closing the old window would mark the login closed
+            // A login lives in the browser's session cookies, which a new browser would not have: carry them over.
+            var cookies = _context is null ? [] : await _context.CookiesAsync();
             await CloseContextAsync();
             var visible = await PageAsync(headless: false);
+            _windowShown = true;
+            if (cookies.Count > 0) await visible.Context.AddCookiesAsync(cookies.Select(c => new Cookie
+            {
+                Name = c.Name, Value = c.Value, Domain = c.Domain, Path = c.Path,
+                Expires = c.Expires, HttpOnly = c.HttpOnly, Secure = c.Secure, SameSite = c.SameSite,
+            }));
             await visible.GotoAsync(url);
             _captcha = null;
-            return OperationResult<RobotStatus>.Success(Set(portalKey,
-                _status.State == RobotState.LoggedIn ? RobotState.LoggedIn : RobotState.Closed,
-                "The e-Sevai window is open on this PC. Continue there."));
+            return OperationResult<RobotStatus>.Success(wasLoggedIn
+                ? Set(portalKey, RobotState.LoggedIn, "The e-Sevai window is open on this PC (look for it on the taskbar if it is hidden). You are still logged in.")
+                : Set(portalKey, RobotState.Closed,
+                    "The e-Sevai window is open on this PC (look for it on the taskbar if it is hidden). Log in there, or press Try again to type the CAPTCHA here instead."));
         }
         finally
         {
@@ -600,7 +643,7 @@ public sealed partial class PortalRobotService(IServiceScopeFactory scopes, Port
 
     private async Task<IPage> PageAsync(bool headless)
     {
-        if (_context is not null && _contextVisible == !headless)
+        if (_context is not null && _contextVisible == !headless && (_contextOffscreen == (headless && options.HiddenIsOffscreen)))
         {
             // Always start from the main window (close a service window left open).
             if (Page is { IsClosed: false } other && other != _mainPage) await other.CloseAsync();
@@ -613,19 +656,22 @@ public sealed partial class PortalRobotService(IServiceScopeFactory scopes, Port
         Directory.CreateDirectory(options.ProfileDir);
         var profile = Path.GetFullPath(options.ProfileDir);
 
+        var offscreen = headless && options.HiddenIsOffscreen;
         var launch = new BrowserTypeLaunchPersistentContextOptions
         {
             Channel = options.Channel,
-            Headless = headless,
-            ViewportSize = headless ? new ViewportSize { Width = 1366, Height = 768 } : ViewportSize.NoViewport,
+            Headless = headless && !offscreen,
+            ViewportSize = headless && !offscreen ? new ViewportSize { Width = 1366, Height = 768 } : ViewportSize.NoViewport,
             UserAgent = _userAgent,
+            Args = offscreen ? [$"--window-position={OffscreenX},{OffscreenY}", "--window-size=1366,800"] : null,
         };
         _context = await _playwright.Chromium.LaunchPersistentContextAsync(profile, launch);
         _contextVisible = !headless;
+        _contextOffscreen = offscreen;
 
         // A hidden browser says "HeadlessChrome"; present the normal Edge user agent instead,
         // so the portal treats it like the browser the operator uses.
-        if (headless && _userAgent is null)
+        if (headless && !offscreen && _userAgent is null)
         {
             var probe = _context.Pages.FirstOrDefault() ?? await _context.NewPageAsync();
             var ua = await probe.EvaluateAsync<string>("navigator.userAgent");
@@ -637,8 +683,12 @@ public sealed partial class PortalRobotService(IServiceScopeFactory scopes, Port
             }
         }
         var portalAtStart = _status.PortalKey;
-        _context.Close += (_, _) =>
+        _context.Close += (sender, _) =>
         {
+            // An old browser closed by us (Show / Log in again) must not touch the new one.
+            if (!ReferenceEquals(sender, _context)) return;
+            // The operator closed the visible window: that session is over, the next login is hidden again.
+            _windowShown = false;
             _context = null;
             Page = null;
             // Closed by the operator (visible window) or by Edge: the portal session is gone.

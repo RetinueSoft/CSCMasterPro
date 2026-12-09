@@ -49,9 +49,8 @@ What the software never does:
 | `extension/` | Chrome/Edge (Manifest V3) | On a known portal page, shows a "Fill from CSCMasterPro" panel: pick the customer and job, then fills the fields using a field map. Works with whatever login/CAPTCHA/OTP the operator already did. |
 | Robots (in Infrastructure) | Playwright for .NET, visible browser on the shop PC | For the most frequent, stable forms: walks the whole flow page by page and pauses for CAPTCHA, OTP and final submit. |
 
-The backend runs **on the shop PC** (not on the VPS) because the robots need a visible
-browser on the operator's screen, and because ID images and Aadhaar data should stay
-in the shop.
+The robots run in the **Shop Agent on the shop PC** (the server sends them steps, docs/shop-agent.md); they need a visible
+browser on the operator's screen, and ID images and Aadhaar data stay in the shop.
 
 ## 3. Reading documents (Documents module)
 

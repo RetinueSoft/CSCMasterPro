@@ -24,7 +24,10 @@ public class AgentUploadTests : IDisposable
         public AgentPickRequest? LastPick;
         public AgentViewRequest? LastView;
         public List<string> Deleted = [];
-        public AgentStatus Status => new(Online, "SHOP-PC", @"D:\CSC Applications", true, "0.1.0", DateTimeOffset.UtcNow);
+        public Guid Id = Guid.NewGuid();
+        public Dictionary<Guid, FakeAgent> Others = [];
+        public AgentStatus Status => new(Online, "SHOP-PC", @"D:\CSC Applications", true, "0.1.0", DateTimeOffset.UtcNow, Id: Id, Label: "Counter 1");
+        public IShopAgent ForAgent(Guid agentId) => agentId == Id ? this : Others.GetValueOrDefault(agentId) ?? new FakeAgent { Online = false, Id = agentId };
         public Task<AgentReading> PickAndReadAsync(AgentPickRequest request, CancellationToken ct) { LastPick = request; return Task.FromResult(Next); }
         public Task ViewAsync(AgentViewRequest request, CancellationToken ct) { LastView = request; return Task.CompletedTask; }
         public Task DeleteAsync(string path, CancellationToken ct) { Deleted.Add(path); return Task.CompletedTask; }
@@ -164,5 +167,28 @@ public class AgentUploadTests : IDisposable
         var newer = await keys.CreateAsync(_host.UserId, default);
         Assert.False(await keys.IsValidAsync(key, default));               // old key stops working
         Assert.True(await keys.IsValidAsync(newer, default));
+    }
+
+    [Fact]
+    public async Task An_upload_remembers_which_pc_keeps_it_and_other_pcs_cannot_open_or_delete_it()
+    {
+        var (db, apps, agent, a) = await Setup();
+        await using var _ = db;
+        agent.Next = new AgentReading(false, @"D:\CSC Applications\x\aadhaar-front.jpg", "front.jpg", "image/jpeg", DocumentType.AadhaarCard, [], [], null, null, null);
+        await apps.UploadFromAgentAsync(a.Id, "aadhaar", DocumentSide.Front, _host.UserId, default);
+        var stored = await db.CustomerDocuments.SingleAsync();
+        Assert.Equal(agent.Id, stored.AgentId);                          // the owning PC
+
+        var doc = await db.JobDocuments.SingleAsync();
+        Assert.Equal(Domain.Common.ResultStatus.Success, (await apps.ViewOnAgentAsync(a.Id, doc.Id, default)).Status);   // its own PC
+
+        // The same application opened on another PC (another agent id): refused, nothing is sent to that PC.
+        stored.AgentId = Guid.NewGuid();
+        await db.SaveChangesAsync();
+        agent.LastView = null;
+        var other = await apps.ViewOnAgentAsync(a.Id, doc.Id, default);
+        Assert.Equal(Domain.Common.ResultStatus.ValidationFailed, other.Status);
+        Assert.Contains("another shop PC", other.Error);
+        Assert.Null(agent.LastView);
     }
 }

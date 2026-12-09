@@ -69,22 +69,37 @@ builder.Services.AddHttpClient<CSCMasterPro.Infrastructure.Typing.TamilTypingSer
 
 // Shop Agent: a tray program on the shop PC that connects out to /hubs/agent. It keeps the
 // application images on the shop PC and reads them there; only paths and details come here.
-builder.Services.AddSignalR(o => o.MaximumReceiveMessageSize = 1024 * 1024);
+// 16 MB: the robot's answers carry the CAPTCHA picture, e-Sevai screenshots and the payment receipt picture.
+builder.Services.AddSignalR(o => o.MaximumReceiveMessageSize = 16 * 1024 * 1024);
 builder.Services.AddSingleton<AgentConnections>();
-builder.Services.AddSingleton<IShopAgent, ShopAgentGateway>();
+builder.Services.AddScoped<CurrentAgent>();   // the agent on the operator's own PC (header X-Agent-Id)
+builder.Services.AddScoped<IShopAgent, ShopAgentGateway>();
 builder.Services.AddScoped<AgentKeys>();
 // The Shop Agent installer offered on Config > Storage (folder relative to the API's own folder).
 var agentInstaller = builder.Configuration.GetSection("Agent:Installer").Get<AgentInstallerOptions>() ?? new AgentInstallerOptions();
 agentInstaller.Folder = Path.GetFullPath(agentInstaller.Folder, builder.Environment.ContentRootPath);
 builder.Services.AddSingleton(agentInstaller);
 builder.Services.AddSingleton<AgentInstaller>();
+builder.Services.AddSingleton<AgentInstallerTickets>();
 
-// Portal robot: a visible Edge window on this PC; its profile (portal session cookies) is under the data folder.
-var robotOptions = builder.Configuration.GetSection("Robot").Get<PortalRobotOptions>() ?? new PortalRobotOptions();
-robotOptions.ProfileDir = Path.Combine(storage.Root, "robot-profile");
-robotOptions.ModeFile = Path.Combine(storage.Root, "robot-mode.txt");
-builder.Services.AddSingleton(robotOptions);
-builder.Services.AddSingleton<PortalRobotService>();
+// Portal robot: it drives Edge, so it runs inside the Shop Agent on the shop PC, not here (docs/shop-agent.md).
+// This server sends each step over the agent's connection (HubRobotTransport) and keeps all decisions.
+// Robot:InProcess = true (development on one PC, no agent running): the robot runs inside this API instead.
+builder.Services.AddScoped<IPortalRobot, AgentPortalRobot>();
+if (builder.Configuration.GetValue<bool>("Robot:InProcess"))
+{
+    var robotOptions = builder.Configuration.GetSection("Robot").Get<PortalRobotOptions>() ?? new PortalRobotOptions();
+    robotOptions.ProfileDir = Path.Combine(storage.Root, "robot-profile");
+    robotOptions.ModeFile = Path.Combine(storage.Root, "robot-mode.txt");
+    builder.Services.AddSingleton(robotOptions);
+    builder.Services.AddSingleton(sp => new PortalRobotService(sp.GetRequiredService<IServiceScopeFactory>(), robotOptions,
+        sp.GetRequiredService<ILogger<PortalRobotService>>()));
+    builder.Services.AddSingleton(sp => new RobotCommandHost(sp.GetRequiredService<PortalRobotService>(),
+        new RobotHostOptions { TempDir = () => Path.Combine(storage.Root, "tmp"), PreviewInline = true }));
+    builder.Services.AddSingleton<IRobotTransport, InProcessRobotTransport>();
+}
+else
+    builder.Services.AddScoped<IRobotTransport, HubRobotTransport>();
 builder.Services.AddSingleton<IRexlBridge, FakeRexlBridge>();
 builder.Services.AddHostedService<RetentionWorker>();
 
@@ -165,7 +180,25 @@ using (var scope = app.Services.CreateScope())
     }
 }
 
+// The robot cannot be reached (no Shop Agent, no Edge, no answer): the app shows the reason (HTTP 409).
+app.Use(async (http, next) =>
+{
+    try { await next(); }
+    catch (RobotUnavailableException ex) when (!http.Response.HasStarted)
+    {
+        http.Response.StatusCode = StatusCodes.Status409Conflict;
+        await http.Response.WriteAsJsonAsync(new { error = ex.Message });
+    }
+});
 app.UseCors();
+// Which Shop Agent this request is for: the one on the operator's own PC, named by the web app (it asks the agent
+// at http://127.0.0.1:47821/whoami). Without it no agent is addressed: never "any online agent".
+app.Use(async (http, next) =>
+{
+    if (Guid.TryParse(http.Request.Headers["X-Agent-Id"].ToString(), out var agentId))
+        http.RequestServices.GetRequiredService<CurrentAgent>().Id = agentId;
+    await next();
+});
 app.UseAuthentication();
 app.UseAuthorization();
 

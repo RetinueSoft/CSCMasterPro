@@ -406,11 +406,13 @@ class UploadSlot {
 class Application {
   Application(this.id, this.serviceKey, this.serviceCode, this.serviceName, this.status, this.slots, this.requiredSlots,
       this.requiredUploaded, this.aadhaarMasked, this.fullAadhaarKnown, this.canNumber, this.folderPath, this.hasPortalForm,
-      [this.documentsCompleted = false, this.alreadyApplied = false, this.portalStage = 'None']);
+      [this.documentsCompleted = false, this.alreadyApplied = false, this.portalStage = 'None', this.mobile]);
   factory Application.fromJson(Map<String, dynamic> j) => Application(j['id'], j['serviceKey'], j['serviceCode'],
       j['serviceName'], j['status'], [for (final s in j['slots']) UploadSlot.fromJson(s)], j['requiredSlots'],
       j['requiredUploaded'], j['aadhaarMasked'], j['fullAadhaarKnown'] ?? false, j['canNumber'], j['folderPath'], j['hasPortalForm'] ?? false,
-      j['documentsCompleted'] ?? false, j['alreadyApplied'] ?? false, j['portalStage'] ?? 'None');
+      j['documentsCompleted'] ?? false, j['alreadyApplied'] ?? false, j['portalStage'] ?? 'None', j['mobile']);
+  /// The applicant's mobile number (given at step 1, or the CAN's from e-Sevai).
+  final String? mobile;
   /// How far it has got on e-Sevai (see portalStageLabel).
   final String portalStage;
   /// e-Sevai said this service was already applied for with this CAN: open the saved application.
@@ -442,10 +444,11 @@ class Application {
 
 class ApplicationListItem {
   ApplicationListItem(this.id, this.serviceCode, this.serviceName, this.status, this.requiredSlots, this.requiredUploaded,
-      this.createdAt, [this.portalStage = 'None', this.applicantName]);
+      this.createdAt, [this.portalStage = 'None', this.applicantName, this.mobile]);
   factory ApplicationListItem.fromJson(Map<String, dynamic> j) => ApplicationListItem(j['id'], j['serviceCode'],
       j['serviceName'], j['status'], j['requiredSlots'], j['requiredUploaded'], DateTime.parse(j['createdAt']).toLocal(),
-      j['portalStage'] ?? 'None', j['applicantName']);
+      j['portalStage'] ?? 'None', j['applicantName'], j['mobile']);
+  final String? mobile;
   /// How far it has got on e-Sevai (see portalStageLabel).
   final String portalStage;
   final String? applicantName;
@@ -530,10 +533,28 @@ class CanSearchResult {
 }
 
 /// The Shop Agent on the shop PC (connected to the server or not).
+/// One shop PC's agent in Config > Storage (each PC has its own key, folder and robot).
+class AgentSummary {
+  AgentSummary(this.id, this.name, this.machine, this.online, this.folder, this.version, this.hasEdge, this.legacy, this.revoked);
+  factory AgentSummary.fromJson(Map<String, dynamic> j) => AgentSummary(j['id'], j['name'] ?? '', j['machine'], j['online'] ?? false,
+      j['folder'], j['version'], j['hasEdge'] ?? false, j['legacy'] ?? false, j['revoked'] ?? false);
+  final String id;
+  final String name;
+  final String? machine;
+  final bool online;
+  final String? folder;
+  final String? version;
+  final bool hasEdge;
+  final bool legacy;
+  final bool revoked;
+}
+
 class AgentStatus {
-  AgentStatus(this.online, this.machineName, this.folder, this.folderWritable, this.version);
+  AgentStatus(this.online, this.machineName, this.folder, this.folderWritable, this.version, [this.label, this.hasEdge = false]);
   factory AgentStatus.fromJson(Map<String, dynamic> j) =>
-      AgentStatus(j['online'] ?? false, j['machineName'], j['folder'], j['folderWritable'] ?? false, j['version']);
+      AgentStatus(j['online'] ?? false, j['machineName'], j['folder'], j['folderWritable'] ?? false, j['version'], j['label'], j['hasEdge'] ?? false);
+  final String? label;
+  final bool hasEdge;
   final bool online;
   final String? machineName;
   final String? folder;

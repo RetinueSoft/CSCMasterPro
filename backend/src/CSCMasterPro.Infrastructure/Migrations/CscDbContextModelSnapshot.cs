@@ -140,6 +140,9 @@ namespace CSCMasterPro.Infrastructure.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
+                    b.Property<Guid?>("AgentId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("ContentType")
                         .IsRequired()
                         .HasMaxLength(100)
@@ -327,6 +330,9 @@ namespace CSCMasterPro.Infrastructure.Migrations
                         .HasColumnType("numeric(12,2)");
 
                     b.Property<string>("GovtFeeReference")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Mobile")
                         .HasColumnType("text");
 
                     b.Property<int>("PortalStage")
@@ -777,6 +783,56 @@ namespace CSCMasterPro.Infrastructure.Migrations
                     b.HasKey("Key");
 
                     b.ToTable("ServiceTypes");
+                });
+
+            modelBuilder.Entity("CSCMasterPro.Domain.Entities.ShopAgent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CreatedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("KeyHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("LastFolder")
+                        .HasColumnType("text");
+
+                    b.Property<string>("LastMachine")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset?>("LastSeenAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastVersion")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<DateTimeOffset?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ShopKey")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("KeyHash")
+                        .IsUnique();
+
+                    b.ToTable("ShopAgents");
                 });
 
             modelBuilder.Entity("CSCMasterPro.Domain.Entities.User", b =>

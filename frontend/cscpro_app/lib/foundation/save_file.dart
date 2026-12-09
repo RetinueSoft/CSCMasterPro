@@ -30,3 +30,11 @@ void saveFile(Uint8List bytes, String fileName, {String mimeType = 'application/
   a.click();
   Future.delayed(const Duration(seconds: 30), () => _revokeObjectUrl(url));
 }
+
+/// Starts a browser download of [url] (the browser streams it to disk, with its own progress bar).
+void openDownload(String url, String fileName) {
+  final a = _createElement('a')
+    ..href = url
+    ..download = fileName;
+  a.click();
+}

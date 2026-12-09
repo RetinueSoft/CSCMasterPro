@@ -631,17 +631,16 @@ class _StorageTab extends ConsumerStatefulWidget {
 }
 
 class _StorageTabState extends ConsumerState<_StorageTab> {
-  final _folder = TextEditingController();
-  bool _busy = false;
-  String? _error;
-  String? _newKey;
+  String? _pcKey; // key of the shop PC just added (shown once, in the Shop PCs card)
+  String? _pcKeyName;
   bool _downloading = false;
 
   Future<void> _downloadInstaller(AgentInstallerInfo info) async {
     setState(() => _downloading = true);
     try {
-      final bytes = await ref.read(agentInstallerRepositoryProvider).download();
-      saveFile(bytes, info.fileName, mimeType: 'application/vnd.microsoft.portable-executable');
+      // The browser downloads it itself by a short-lived link (progress in its own download bar).
+      final link = await ref.read(agentInstallerRepositoryProvider).downloadLink();
+      openDownload(link, info.fileName);
     } on ApiException catch (e) {
       if (mounted) showMessage(context, e.message, error: true);
     } finally {
@@ -651,40 +650,95 @@ class _StorageTabState extends ConsumerState<_StorageTab> {
 
   @override
   void dispose() {
-    _folder.dispose();
     super.dispose();
   }
 
-  Future<void> _saveFolder() async {
-    setState(() => (_busy = true, _error = null));
-    try {
-      await ref.read(agentRepositoryProvider).setFolder(_folder.text.trim());
-      ref.invalidate(agentStatusProvider);
-      if (mounted) showMessage(context, 'Folder saved on the shop PC.');
-    } on ApiException catch (e) {
-      setState(() => _error = e.message);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _createKey() async {
+  Future<void> _addPc() async {
+    final name = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: const Text('Create a new agent key?'),
-        content: const Text('Every shop PC must then be given the new installer key (run the installer '
-            'again, or tray icon > Settings). Agents using the old key stop at their next connect.'),
+        title: const Text('Add a shop PC'),
+        content: TextField(controller: name, autofocus: true, decoration: const InputDecoration(labelText: 'Name of the PC', hintText: 'Counter 1')),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Create key')),
         ],
       ),
     );
+    if (ok != true || name.text.trim().isEmpty) return;
+    try {
+      final key = await ref.read(agentRepositoryProvider).createAgent(name.text.trim());
+      setState(() {
+        _pcKey = key;
+        _pcKeyName = name.text.trim();
+      });
+      ref.invalidate(agentListProvider);
+    } on ApiException catch (e) {
+      if (mounted) showMessage(context, e.message, error: true);
+    }
+  }
+
+  Future<void> _renamePc(AgentSummary a) async {
+    final name = TextEditingController(text: a.name);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Rename this PC'),
+        content: TextField(controller: name, autofocus: true),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Save')),
+        ],
+      ),
+    );
+    if (ok != true || name.text.trim().isEmpty) return;
+    try {
+      await ref.read(agentRepositoryProvider).renameAgent(a.id, name.text.trim());
+      ref.invalidate(agentListProvider);
+    } on ApiException catch (e) {
+      if (mounted) showMessage(context, e.message, error: true);
+    }
+  }
+
+  Future<void> _revokePc(AgentSummary a) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('Revoke ${a.name}?'),
+        content: const Text('The key of this PC stops working at once and its agent is disconnected. Other PCs are not touched.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Revoke')),
+        ],
+      ),
+    );
     if (ok != true) return;
     try {
-      final key = await ref.read(agentRepositoryProvider).createKey();
-      setState(() => _newKey = key);
+      await ref.read(agentRepositoryProvider).revokeAgent(a.id);
+      ref.invalidate(agentListProvider);
+    } on ApiException catch (e) {
+      if (mounted) showMessage(context, e.message, error: true);
+    }
+  }
+
+  Future<void> _deletePc(AgentSummary a) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('Delete ${a.name} for good?'),
+        content: const Text('The revoked key is removed from the list and cannot be brought back. '
+            'Pictures kept on that PC are not touched.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(c, true), child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await ref.read(agentRepositoryProvider).deleteAgent(a.id);
+      ref.invalidate(agentListProvider);
     } on ApiException catch (e) {
       if (mounted) showMessage(context, e.message, error: true);
     }
@@ -693,82 +747,75 @@ class _StorageTabState extends ConsumerState<_StorageTab> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final status = ref.watch(agentStatusProvider);
     return ListView(padding: const EdgeInsets.all(16), children: [
       Card(
         child: Padding(
           padding: const EdgeInsets.all(16),
-          child: status.when(
-            loading: () => const LinearProgressIndicator(),
-            error: (e, _) => Text('$e', style: TextStyle(color: theme.colorScheme.error)),
-            data: (a) {
-              if (_folder.text.isEmpty && a.folder != null) _folder.text = a.folder!;
-              return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Row(children: [
-                  Icon(a.online ? Icons.check_circle : Icons.cancel, color: a.online ? Colors.green : Colors.red),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(a.online ? 'Shop Agent connected - ${a.machineName ?? ''} (version ${a.version ?? '?'})' : 'Shop Agent not connected',
-                        style: theme.textTheme.titleMedium),
-                  ),
-                  IconButton(tooltip: 'Check again', icon: const Icon(Icons.refresh), onPressed: () => ref.invalidate(agentStatusProvider)),
-                ]),
-                const SizedBox(height: 8),
-                Text(a.online
-                    ? 'Uploads open the file dialog on that PC; images are kept there and read there. Only the path comes to the server.'
-                    : 'Start "CSCMasterPro Agent" on the shop PC (it runs in the tray). Until it connects, uploads go to the server as before.'),
-                const Divider(height: 32),
-                Text('Images folder on the shop PC', style: theme.textTheme.titleSmall),
-                const SizedBox(height: 8),
-                Row(children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _folder,
-                      enabled: a.online && !_busy,
-                      decoration: InputDecoration(
-                        hintText: r'D:\CSC Applications',
-                        helperText: 'One folder per application is made inside it.',
-                        errorText: _error ?? (a.online && !a.folderWritable ? 'The agent cannot write to this folder.' : null),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  FilledButton(onPressed: a.online && !_busy ? _saveFolder : null, child: Text(_busy ? 'Saving…' : 'Save')),
-                ]),
-              ]);
-            },
-          ),
-        ),
-      ),
-      const SizedBox(height: 12),
-      Card(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text('Agent key', style: theme.textTheme.titleSmall),
+            Text('Shop PCs', style: theme.textTheme.titleMedium),
             const SizedBox(height: 4),
-            const Text('The agent connects to the server with this key. Paste the installer key (server address '
-                'and key in one line) into the installer, or into the agent at tray icon > Settings. '
-                'It is shown only when created.'),
-            const SizedBox(height: 12),
-            if (_newKey != null) ...[
-              Text('Installer key', style: theme.textTheme.labelLarge),
+            const Text('Each shop PC runs its own agent with its own key, images folder and e-Sevai robot window. '
+                'The app talks only to the agent on the PC you are using.'),
+            const SizedBox(height: 8),
+            ref.watch(agentListProvider).when(
+                  loading: () => const LinearProgressIndicator(),
+                  error: (e, _) => Text('$e', style: TextStyle(color: theme.colorScheme.error)),
+                  data: (rawList) {
+                    final list = rawList.where((a) => !a.legacy).toList();
+                    return Column(children: [
+                    if (list.isEmpty) const Align(alignment: Alignment.centerLeft, child: Text('No PC has a key of its own yet.')),
+                    for (final a in list) ...[
+                      ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(a.revoked ? Icons.block : (a.online ? Icons.check_circle : Icons.cancel),
+                            color: a.revoked ? Colors.grey : (a.online ? Colors.green : Colors.red)),
+                        title: Text('${a.name}${a.legacy ? ' (shared key)' : ''}${a.revoked ? ' - revoked' : ''}'),
+                        subtitle: Text([
+                          if (a.revoked)
+                            'Key revoked: this PC can no longer connect.'
+                          else if (!a.online && a.machine == null)
+                            'Not connected yet: no agent has started with this PC\'s key. Install the agent on that PC and paste this key.'
+                          else if (!a.online)
+                            'Offline: the agent on this PC is not running or cannot reach the server.',
+                          if (a.machine != null) a.machine!,
+                          if (a.version != null) 'version ${a.version}',
+                          if (a.online && !a.hasEdge) 'Microsoft Edge not found on this PC',
+                        ].join('  |  ')),
+                        trailing: a.legacy
+                            ? null
+                            : a.revoked
+                            ? IconButton(tooltip: 'Delete for good', icon: const Icon(Icons.delete_outline), onPressed: () => _deletePc(a))
+                            : Row(mainAxisSize: MainAxisSize.min, children: [
+                                IconButton(tooltip: 'Check again', icon: const Icon(Icons.refresh), onPressed: () => ref.invalidate(agentListProvider)),
+                                IconButton(tooltip: 'Rename', icon: const Icon(Icons.edit_outlined), onPressed: () => _renamePc(a)),
+                                IconButton(tooltip: 'Revoke key', icon: const Icon(Icons.link_off), onPressed: () => _revokePc(a)),
+                              ]),
+                      ),
+                      if (!a.revoked) _PcFolder(key: ValueKey('${a.id}-${a.folder}'), agent: a),
+                    ],
+                  ]);
+                  },
+                ),
+            if (_pcKey != null) ...[
+              const SizedBox(height: 8),
+              Text('Installer key for $_pcKeyName only (shown once, copy it now)', style: theme.textTheme.labelLarge),
               Row(children: [
                 Expanded(
-                    child: SelectableText(installerKey(_newKey!),
+                    child: SelectableText(installerKey(_pcKey!),
                         style: const TextStyle(fontFamily: 'monospace', fontSize: 16))),
                 IconButton(
                   tooltip: 'Copy installer key',
                   icon: const Icon(Icons.copy),
                   onPressed: () {
-                    Clipboard.setData(ClipboardData(text: installerKey(_newKey!)));
+                    Clipboard.setData(ClipboardData(text: installerKey(_pcKey!)));
                     showMessage(context, 'Installer key copied.');
                   },
                 ),
               ]),
-              const SizedBox(height: 8),
             ],
-            OutlinedButton.icon(onPressed: _createKey, icon: const Icon(Icons.vpn_key_outlined), label: const Text('Create agent key')),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(onPressed: _addPc, icon: const Icon(Icons.add), label: const Text('Add a shop PC (create its key)')),
           ]),
         ),
       ),
@@ -808,5 +855,63 @@ class _StorageTabState extends ConsumerState<_StorageTab> {
         ),
       ),
     ]);
+  }
+}
+
+
+/// The images folder of one shop PC, under its key. It is saved on that PC's own agent, so the PC
+/// must be connected.
+class _PcFolder extends ConsumerStatefulWidget {
+  const _PcFolder({super.key, required this.agent});
+  final AgentSummary agent;
+  @override
+  ConsumerState<_PcFolder> createState() => _PcFolderState();
+}
+
+class _PcFolderState extends ConsumerState<_PcFolder> {
+  late final TextEditingController _c = TextEditingController(text: widget.agent.folder ?? '');
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    setState(() => _busy = true);
+    try {
+      await ref.read(agentRepositoryProvider).setAgentFolder(widget.agent.id, _c.text.trim());
+      ref.invalidate(agentListProvider);
+      if (mounted) showMessage(context, 'Folder saved on ${widget.agent.name}.');
+    } on ApiException catch (e) {
+      if (mounted) showMessage(context, e.message, error: true);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final online = widget.agent.online;
+    return Padding(
+      padding: const EdgeInsets.only(left: 40, bottom: 12),
+      child: Row(children: [
+        Expanded(
+          child: TextField(
+            controller: _c,
+            enabled: online && !_busy,
+            decoration: InputDecoration(
+              isDense: true,
+              labelText: 'Images folder on ${widget.agent.name}',
+              hintText: r'D:\CSC Applications',
+              helperText: online ? 'One folder per application is made inside it.' : 'Connect the agent on this PC to set its folder.',
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        FilledButton(onPressed: online && !_busy ? _save : null, child: const Text('Save')),
+      ]),
+    );
   }
 }

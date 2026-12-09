@@ -63,6 +63,8 @@ final agentRepositoryProvider = Provider((ref) => AgentRepository(ref.watch(apiC
 
 /// Is the Shop Agent connected? (refresh with ref.invalidate)
 final agentStatusProvider = FutureProvider.autoDispose<AgentStatus>((ref) => ref.watch(agentRepositoryProvider).status());
+/// The shop PCs' agents (Config > Storage).
+final agentListProvider = FutureProvider.autoDispose<List<AgentSummary>>((ref) => ref.watch(agentRepositoryProvider).agents());
 final portalRepositoryProvider = Provider((ref) => PortalRepository(ref.watch(apiClientProvider)));
 
 final applicationListProvider =

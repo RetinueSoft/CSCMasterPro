@@ -8,7 +8,7 @@ namespace CSCMasterPro.Infrastructure.Applications;
 /// The CAN step of an application on the portal: search by the applicant's Aadhaar, pick
 /// one of the CANs found (confirmed with the citizen's OTP), or register a new CAN through
 /// the form in the app (checked by the operator, OTP, then Register when the operator says).
-public class CanStepService(ApplicationService applications, PortalRobotService robot, AadhaarDisplay? display = null)
+public class CanStepService(ApplicationService applications, IPortalRobot robot, AadhaarDisplay? display = null)
 {
     private const string Portal = "tn.esevai";
 
@@ -27,14 +27,14 @@ public class CanStepService(ApplicationService applications, PortalRobotService 
     /// searchPage: the search page itself (leaving the registration form if it is open).
     private async Task<string?> ToCanPageAsync(Guid applicationId, CancellationToken ct, bool searchPage = false)
     {
-        var place = await robot.CanPlaceAsync(Portal);
+        var place = await robot.CanPlaceAsync(Portal, ct);
         if (place == "search" || place == "register" && !searchPage) return null;
-        if (place == "register" && await robot.BackToCanSearchAsync(Portal)) return null;
+        if (place == "register" && await robot.BackToCanSearchAsync(Portal, ct)) return null;
         var app = await applications.GetAsync(applicationId, ct);
         if (app.Status != ResultStatus.Success) return app.Error;
         var opened = await robot.OpenServiceAsync(Portal, app.Value!.ServiceCode, app.Value.ServiceName, ct);
         if (opened.Status != ResultStatus.Success) return opened.Error;
-        return await robot.CanPlaceAsync(Portal) is "search" || !searchPage && await robot.CanPlaceAsync(Portal) == "register"
+        return await robot.CanPlaceAsync(Portal, ct) is "search" || !searchPage && await robot.CanPlaceAsync(Portal, ct) == "register"
             ? null
             : $"Could not get back to the CAN page: {opened.Value?.Message}";
     }
@@ -42,7 +42,16 @@ public class CanStepService(ApplicationService applications, PortalRobotService 
     /// Picks a CAN. When the portal asks the citizen's OTP, the result says WaitingForOtp.
     public async Task<OperationResult<RobotStatus>> SelectAsync(Guid applicationId, int index, Guid userId, CancellationToken ct)
     {
-        var can = robot.LastCanResult?.Rows.ElementAtOrDefault(index)?.CanNumber;
+        var picked = (await robot.LastCanResultAsync(ct))?.Rows.ElementAtOrDefault(index);
+        var can = picked?.CanNumber;
+        // The CAN list may show the CAN's mobile number (when not masked): kept for the application.
+        if (picked is not null)
+            foreach (var cell in picked.Cells)
+                if (ApplicationService.CleanMobile(cell) is { } m && cell.Trim().Length <= 14)
+                {
+                    await applications.MobileFromPortalAsync(applicationId, m, ct);
+                    break;
+                }
         var values = (await applications.ApplicantValuesAsync(applicationId, userId, ct)).Value ?? [];
         var selected = await robot.SelectCanAsync(Portal, index,
             values.GetValueOrDefault(CanonicalKeys.AadhaarNumber), values.GetValueOrDefault(CanonicalKeys.Dob), ct);
@@ -55,7 +64,7 @@ public class CanStepService(ApplicationService applications, PortalRobotService 
     {
         var confirmed = await robot.ConfirmSelectOtpAsync(Portal, otp, ct);
         if (confirmed is { Status: ResultStatus.Success, Value.WaitingForOtp: false })
-            await applications.SaveCanAsync(applicationId, robot.SelectedCan, ct, confirmed.Value.AlreadyApplied);
+            await applications.SaveCanAsync(applicationId, await robot.SelectedCanAsync(ct), ct, confirmed.Value.AlreadyApplied);
         return confirmed;
     }
 
@@ -65,7 +74,7 @@ public class CanStepService(ApplicationService applications, PortalRobotService 
     {
         if (await ToCanPageAsync(applicationId, ct) is { } problem)
             return new() { Status = ResultStatus.Conflict, Error = problem };
-        if (await robot.CanPlaceAsync(Portal) != "register")
+        if (await robot.CanPlaceAsync(Portal, ct) != "register")
         {
             var opened = await robot.RegisterCanAsync(Portal, ct);
             if (opened.Status != ResultStatus.Success)
@@ -85,6 +94,7 @@ public class CanStepService(ApplicationService applications, PortalRobotService 
     {
         var values = r.Values.ToDictionary(v => v.Key, v => v.Value ?? "");
         await applications.SaveCanFormAsync(applicationId, values, ct);
+        await applications.MobileFromPortalAsync(applicationId, values.GetValueOrDefault("mobile"), ct);   // the CAN's mobile
         var aadhaar = values.GetValueOrDefault("aadhaar")?.Replace(" ", "") ?? "";
         if (aadhaar.Length != 12 || !aadhaar.All(char.IsDigit))
         {

@@ -21,6 +21,7 @@ public class CscDbContext(DbContextOptions<CscDbContext> options) : DbContext(op
     public DbSet<PaymentAccount> PaymentAccounts => Set<PaymentAccount>();
     public DbSet<ServiceSetting> ServiceSettings => Set<ServiceSetting>();
     public DbSet<AppSetting> AppSettings => Set<AppSetting>();
+    public DbSet<ShopAgent> ShopAgents => Set<ShopAgent>();
     public DbSet<ServiceQuestionRow> ServiceQuestions => Set<ServiceQuestionRow>();
     public DbSet<QuestionOptionRow> QuestionOptions => Set<QuestionOptionRow>();
     public DbSet<ServiceDocumentRow> ServiceDocuments => Set<ServiceDocumentRow>();
@@ -116,6 +117,15 @@ public class CscDbContext(DbContextOptions<CscDbContext> options) : DbContext(op
         {
             e.Property(d => d.DocumentKey).HasMaxLength(60);
             e.HasIndex(d => new { d.JobId, d.DocumentKey, d.Side }).IsUnique();
+        });
+
+        b.Entity<ShopAgent>(e =>
+        {
+            e.HasKey(a => a.Id);
+            e.Property(a => a.Name).HasMaxLength(80);
+            e.Property(a => a.KeyHash).HasMaxLength(64);
+            e.Property(a => a.ShopKey).HasMaxLength(40);
+            e.HasIndex(a => a.KeyHash).IsUnique();
         });
 
         b.Entity<AppSetting>(e =>
