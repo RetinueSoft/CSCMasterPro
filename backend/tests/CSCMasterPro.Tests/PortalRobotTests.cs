@@ -171,28 +171,56 @@ public class PortalRobotTests : IAsyncLifetime
 
     private static readonly PortalCredentials Creds = new("", "test-operator", "test-pass-123");
 
-    [Fact]
-    public async Task Show_browser_window_moves_the_same_window_onto_the_screen_and_keeps_the_login()
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc p, IntPtr l);
+    private delegate bool EnumWindowsProc(IntPtr h, IntPtr l);
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] private static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+
+    private static int VisibleWindowsTitled(string title)
     {
+        var n = 0;
+        EnumWindows((h, _) =>
+        {
+            var sb = new System.Text.StringBuilder(256);
+            GetWindowText(h, sb, 256);
+            if (sb.ToString().Contains(title) && IsWindowVisible(h)) n++;
+            return true;
+        }, IntPtr.Zero);
+        return n;
+    }
+
+    [Fact]
+    public async Task Hidden_window_is_not_on_the_screen_and_Show_reveals_the_same_window_with_the_login()
+    {
+        using var windows = new WindowsBrowserWindows();
         await using var robot = new PortalRobotService(
             new ServiceCollection().BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
-            new PortalRobotOptions { Headless = true, HiddenIsOffscreen = true, ProfileDir = Path.Combine(_dir, "profile-offscreen") },
+            new PortalRobotOptions { Headless = true, Windows = windows, ProfileDir = Path.Combine(_dir, "profile-windowed") },
             NullLogger<PortalRobotService>.Instance);
         var map = LocalMap();
         await robot.RunLoginAsync("tn.esevai", map, Creds, default);
         var done = await robot.SubmitCaptchaAsync("tn.esevai", "GOOD", default);
         Assert.Equal(RobotState.LoggedIn, done.Value!.State);
-        var urlBefore = robot.Page!.Url;
+        await robot.Page!.EvaluateAsync("document.title = 'ZZROBOTWINDOW'");
+        await Task.Delay(500);
+        var urlBefore = robot.Page.Url;
+
+        Assert.Equal(0, VisibleWindowsTitled("ZZROBOTWINDOW"));   // hidden: not on screen, no taskbar button
+        // A pop-up the portal opens (a service form) is hidden too, and still works.
+        var popupTask = robot.Page.Context.WaitForPageAsync();
+        await robot.Page.EvaluateAsync("window.open('about:blank', '_blank')");
+        var popup = await popupTask;
+        await popup.EvaluateAsync("document.title = 'ZZROBOTPOPUP'");
+        await Task.Delay(500);
+        Assert.Equal(0, VisibleWindowsTitled("ZZROBOTPOPUP"));
+        await popup.CloseAsync();
 
         var shown = await robot.ShowBrowserAsync("tn.esevai", default);
 
         Assert.Equal(RobotState.LoggedIn, shown.Value!.State);   // still logged in: nothing was reloaded or reopened
         Assert.True(shown.Value.Visible);
-        Assert.Equal(urlBefore, robot.Page!.Url);
-        var cdp = await robot.Page.Context.NewCDPSessionAsync(robot.Page);
-        var win = await cdp.SendAsync("Browser.getWindowForTarget");
-        var bounds = await cdp.SendAsync("Browser.getWindowBounds", new Dictionary<string, object> { ["windowId"] = win!.Value.GetProperty("windowId").GetInt32() });
-        Assert.Equal(40, bounds!.Value.GetProperty("bounds").GetProperty("left").GetInt32());   // on the screen now
+        Assert.Equal(urlBefore, robot.Page.Url);
+        Assert.Equal(1, VisibleWindowsTitled("ZZROBOTWINDOW"));  // the same window, on the screen now
     }
 
     [Fact]
