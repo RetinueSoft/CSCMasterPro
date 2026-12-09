@@ -109,7 +109,10 @@ class StraightenBar extends StatelessWidget {
     required this.angle,
     required this.onChanged,
     this.dense = false,
+    this.sliderWidth,
   });
+  /// The straighten slider's length (default 120 dense / 180).
+  final double? sliderWidth;
   final int turns; // quarter turns clockwise
   final double angle; // degrees more, either way
   final void Function(int turns, double angle) onChanged;
@@ -138,7 +141,7 @@ class StraightenBar extends StatelessWidget {
         child: Icon(Icons.straighten, size: dense ? 16 : 18, color: Theme.of(context).colorScheme.onSurfaceVariant),
       ),
       SizedBox(
-        width: dense ? 120 : 180,
+        width: sliderWidth ?? (dense ? 120 : 180),
         child: Slider(
           value: angle.clamp(-45.0, 45.0),
           min: -45,

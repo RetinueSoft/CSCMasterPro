@@ -17,7 +17,7 @@ namespace CSCMasterPro.Infrastructure.Applications;
 /// (Aadhaar QR / OCR) and stored encrypted; the next step fills the portal from it.
 public class ApplicationService(
     CscDbContext db, ServiceAvailabilityService services, DocumentIntakeService intake, SecureStore store, StorageOptions storage,
-    AadhaarDisplay? display = null, IShopAgent? agent = null)
+    AadhaarDisplay? display = null, IShopAgent? agent = null, CurrentAgent? currentAgent = null)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly ApplicationFolder folder = new(storage);
@@ -32,8 +32,11 @@ public class ApplicationService(
 
         var now = DateTimeOffset.UtcNow;
         var service = ServiceCatalog.Find(r.ServiceKey)!;
+        // The shop PC this was started on (the operator's own PC: header X-Agent-Id).
+        var pc = currentAgent?.Id is { } agentId ? await db.ShopAgents.AsNoTracking().FirstOrDefaultAsync(a => a.Id == agentId, ct) : null;
         var job = new Job
         {
+            AgentId = pc?.Id, AgentName = pc?.Name,
             Id = Guid.NewGuid(), ServiceTypeKey = r.ServiceKey, AnswersJson = JsonSerializer.Serialize(r.Answers, Json),
             Status = JobStatus.Draft, ServiceCharge = service.ServiceCharge ?? 0, GovtFee = service.DepartmentCharge ?? 0,
             CreatedBy = userId, CreatedAt = now, UpdatedAt = now,
@@ -48,6 +51,8 @@ public class ApplicationService(
         var jobs = await db.Jobs.AsNoTracking().Include(j => j.Documents)
             .OrderByDescending(j => j.CreatedAt).Take(100).ToListAsync(ct);
         var list = new List<ApplicationListItem>();
+        // The PC names now (a renamed key shows its new name); the stored name when the key was deleted.
+        var pcNames = await db.ShopAgents.AsNoTracking().ToDictionaryAsync(a => a.Id, a => a.Name, ct);
         foreach (var j in jobs)
         {
             var service = ServiceCatalog.Find(j.ServiceTypeKey);
@@ -56,9 +61,28 @@ public class ApplicationService(
                 .SelectMany(s => s.Upload!.Fields).FirstOrDefault(f => f.Key == CanonicalKeys.NameEn)?.Value;
             list.Add(new ApplicationListItem(j.Id, service?.Code ?? j.ServiceTypeKey, service?.Name ?? j.ServiceTypeKey, j.Status,
                 slots.Count(NeededNow), slots.Count(s => NeededNow(s) && s.Upload is not null), j.CreatedAt, j.UpdatedAt,
-                j.PortalStage, name, j.Mobile));
+                j.PortalStage, name ?? j.FolderLabel, j.Mobile, j.AgentId is { } pcId && pcNames.TryGetValue(pcId, out var pcName) ? pcName : j.AgentName));
         }
         return list;
+    }
+
+    /// The operator names this application's folder on the shop PC (Print: one folder per application). A name
+    /// another application already uses is refused, so each application keeps its own folder. Empty: the automatic name.
+    public async Task<OperationResult<ApplicationDto>> SetFolderNameAsync(Guid id, string? name, CancellationToken ct)
+    {
+        var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == id, ct);
+        if (job is null) return OperationResult<ApplicationDto>.NotFound("Application not found.");
+        var label = string.IsNullOrWhiteSpace(name) ? null : ApplicationFolder.SafeFolderLabel(name);
+        if (label is { Length: > 60 }) return OperationResult<ApplicationDto>.Invalid("The folder name is too long (60 letters at most).");
+        if (label is not null)
+        {
+            var taken = await db.Jobs.AnyAsync(j => j.Id != id && j.FolderLabel != null && j.FolderLabel.ToLower() == label.ToLower(), ct);
+            if (taken) return OperationResult<ApplicationDto>.Conflict("Another application already uses this folder name. Give this one its own.");
+        }
+        job.FolderLabel = label;
+        job.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+        return await GetAsync(id, ct);
     }
 
     public async Task<OperationResult<ApplicationDto>> GetAsync(Guid id, CancellationToken ct)
@@ -77,7 +101,8 @@ public class ApplicationService(
             aadhaarDocs.Any(d => d.DocumentNumberEncrypted is not null), job.CanNumber,
             job.Documents.Count > 0 || Directory.Exists(folder.PathFor(job)) ? folder.PathFor(job) : null,
             service is not null && PortalFormMaps.ServiceForms.ContainsKey(service.Code),
-            job.DocumentsCompletedAt is not null, job.AlreadyApplied, job.PortalStage, job.Mobile));
+            job.DocumentsCompletedAt is not null, job.AlreadyApplied, job.PortalStage, job.Mobile,
+            ApplicationFolder.FolderName(job)));
     }
 
     /// The operator pressed Complete on the documents step: every required start document is

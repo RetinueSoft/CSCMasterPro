@@ -53,6 +53,9 @@ public static class ApplicationEndpoints
         // Step 1 done: the operator pressed Complete after all documents are uploaded.
         group.MapPost("/{id:guid}/documents/complete", async (Guid id, HttpContext http, ApplicationService s, CancellationToken ct) =>
             (await s.CompleteDocumentsAsync(id, http.User.UserId(), ct)).ToHttpResult());
+        // The folder name on the shop PC (Print: one folder per application, named by the operator).
+        group.MapPut("/{id:guid}/folder-name", async (Guid id, FolderNameRequest r, ApplicationService s, CancellationToken ct) =>
+            (await s.SetFolderNameAsync(id, r.Name, ct)).ToHttpResult());
         group.MapPut("/{id:guid}/mobile", async (Guid id, MobileRequest r, ApplicationService s, CancellationToken ct) =>
             (await s.SetMobileAsync(id, r.Mobile, ct)).ToHttpResult());
 
@@ -76,6 +79,23 @@ public static class ApplicationEndpoints
             using var memory = new MemoryStream();
             await file.CopyToAsync(memory, ct);
             return (await s.SplitAsync(id, memory.ToArray(), list ?? [], http.User.UserId(), ct)).ToHttpResult();
+        }).DisableAntiforgery();
+
+        // Print services: the pieces cut out and turned, sent back as pictures to lay out and print (not stored).
+        group.MapPost("/{id:guid}/scan-page/cut", async (
+            Guid id, IFormFile file, [Microsoft.AspNetCore.Mvc.FromForm] string pieces, ScanPageService s, CancellationToken ct) =>
+        {
+            if (file.Length > DocumentIntakeService.MaxBytes)
+                return Results.BadRequest(new { error = "The file is larger than 15 MB." });
+            List<PagePiece>? list;
+            try { list = System.Text.Json.JsonSerializer.Deserialize<List<PagePiece>>(pieces, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web) { Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() } }); }
+            catch (System.Text.Json.JsonException) { return Results.BadRequest(new { error = "The pieces could not be read." }); }
+            using var memory = new MemoryStream();
+            await file.CopyToAsync(memory, ct);
+            var cut = s.CutForPrint(memory.ToArray(), list ?? []);
+            return cut.Status == ResultStatus.Success
+                ? Results.Ok(new { pieces = cut.Value!.Select(Convert.ToBase64String) })
+                : cut.ToHttpResult();
         }).DisableAntiforgery();
 
         group.MapDelete("/{id:guid}/documents/{documentKey}/{side}", async (

@@ -38,6 +38,24 @@ public class ScanPageTests
     }
 
     [Fact]
+    public void Print_cut_returns_each_piece_turned_and_nothing_is_stored()
+    {
+        using var page = Page();
+        using var image = SKImage.FromBitmap(page);
+        var png = image.Encode(SKEncodedImageFormat.Png, 100).ToArray();
+        var boxes = ScanPageService.FindPieces(page);
+        var pieces = boxes.Select((b, i) => new PagePiece(b.X, b.Y, b.W, b.H, i == 2 ? 1 : 0, $"card{i}", DocumentSide.Front)).ToList();
+
+        var cut = new ScanPageService(null!).CutForPrint(png, pieces);
+
+        Assert.Equal(CSCMasterPro.Domain.Common.ResultStatus.Success, cut.Status);
+        Assert.Equal(3, cut.Value!.Count);
+        using var tall = SKBitmap.Decode(cut.Value[2]);      // the tall photo, turned a quarter: now wide
+        Assert.True(tall.Width > tall.Height);
+        Assert.Equal(CSCMasterPro.Domain.Common.ResultStatus.ValidationFailed, new ScanPageService(null!).CutForPrint(png, []).Status);
+    }
+
+    [Fact]
     public void The_cards_on_a_scanned_page_are_found_and_specks_left_out()
     {
         using var page = Page();

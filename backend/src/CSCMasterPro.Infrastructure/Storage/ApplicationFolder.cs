@@ -20,9 +20,16 @@ public class ApplicationFolder(StorageOptions options)
     /// The application's folder ("2026-12-05_REV-101_3f2a9c1d"), whether or not it exists yet.
     public string PathFor(Job job) => Path.Combine(Root, FolderName(job));
 
-    /// "2026-12-05_REV-101_3f2a9c1d": the same name on the server and in the Shop Agent's folder.
+    /// "2026-12-05_REV-101_3f2a9c1d": the same name on the server and in the Shop Agent's folder. When the operator
+    /// named the folder (Print), that name.
     public static string FolderName(Job job) =>
-        $"{job.CreatedAt.ToLocalTime():yyyy-MM-dd}_{Safe(job.ServiceTypeKey)}_{job.Id.ToString("N")[..8]}";
+        !string.IsNullOrWhiteSpace(job.FolderLabel)
+            ? SafeFolderLabel(job.FolderLabel)
+            : $"{job.CreatedAt.ToLocalTime():yyyy-MM-dd}_{Safe(job.ServiceTypeKey)}_{job.Id.ToString("N")[..8]}";
+
+    /// A folder name the operator typed, made safe: letters (any language), digits, spaces, - and _ only.
+    public static string SafeFolderLabel(string name) =>
+        string.Concat(name.Trim().Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' or ' ' ? c : '_')).Trim();
 
     /// Saves (or replaces) the copy for one slot.
     public async Task SaveAsync(Job job, string documentKey, DocumentSide side, byte[] content, string contentType, CancellationToken ct)

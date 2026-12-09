@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -36,9 +37,10 @@ class TokenStorage {
 /// The Shop Agent running on this PC, found at http://127.0.0.1:47821..47825/whoami (answers only this PC's
 /// browser, and only the server's own page). null when none runs here (not a shop PC, or the agent is closed).
 class LocalAgent {
-  LocalAgent(this.id, this.label);
+  LocalAgent(this.id, this.label, [this.port = 47821]);
   final String id;
   final String label;
+  final int port;
 
   static LocalAgent? _found;
   static DateTime _lastTry = DateTime.fromMillisecondsSinceEpoch(0);
@@ -52,6 +54,42 @@ class LocalAgent {
     return _running ??= _discover().whenComplete(() => _running = null);
   }
 
+  /// Saves a picture (JPEG or PNG bytes) as [file] in the application's [folder] inside this PC's images folder.
+  /// The picture goes to the agent on this PC only (127.0.0.1), never to the server.
+  Future<bool> savePicture(String folder, String file, Uint8List bytes) async {
+    try {
+      await Dio().post('http://127.0.0.1:$port/save',
+          queryParameters: {'folder': folder, 'file': file},
+          data: bytes,
+          options: Options(contentType: 'application/octet-stream', sendTimeout: const Duration(seconds: 30)));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Renames the application's folder on this PC (its pictures stay in it). 'moved', 'missing' (nothing to move),
+  /// 'exists' (the new name is already a folder on this PC), 'old' (this PC's agent is an older version that cannot
+  /// rename folders) or 'error'.
+  Future<(String, String?)> renameFolder(String from, String to) async {
+    try {
+      final r = await Dio().post('http://127.0.0.1:$port/rename',
+          queryParameters: {'from': from, 'to': to}, options: Options(validateStatus: (_) => true));
+      if (r.statusCode == 404 || r.statusCode == 405) return ('old', null); // an older agent that cannot rename folders
+      if (r.statusCode == 409) return ('exists', (r.data is Map ? r.data['error'] : null) as String?);
+      if (r.statusCode == 200 && r.data is Map) return ((r.data['result'] ?? 'error') as String, null);
+      return ('error', null);
+    } catch (_) {
+      return ('error', null);
+    }
+  }
+
+  Future<void> deletePicture(String folder, String file) async {
+    try {
+      await Dio().post('http://127.0.0.1:$port/delete', queryParameters: {'folder': folder, 'file': file});
+    } catch (_) {}
+  }
+
   static Future<LocalAgent?> _discover() async {
     _lastTry = DateTime.now();
     final probe = Dio(BaseOptions(connectTimeout: const Duration(seconds: 1), receiveTimeout: const Duration(seconds: 2)));
@@ -59,7 +97,7 @@ class LocalAgent {
       try {
         final r = await probe.get('http://127.0.0.1:$port/whoami');
         if (r.data is Map && r.data['agentId'] != null) {
-          return _found = LocalAgent(r.data['agentId'] as String, (r.data['label'] ?? '') as String);
+          return _found = LocalAgent(r.data['agentId'] as String, (r.data['label'] ?? '') as String, port);
         }
       } catch (_) {/* nothing on this port */}
     }

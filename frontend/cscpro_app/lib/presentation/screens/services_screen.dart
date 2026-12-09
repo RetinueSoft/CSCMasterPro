@@ -165,7 +165,9 @@ class _ServiceCard extends StatelessWidget {
             Row(children: [
               Expanded(
                 child: Text(
-                  '${s.alwaysNeededDocuments} documents${s.questionCount > 0 ? ' + ${s.questionCount} question(s)' : ''}',
+                  s.key == 'PRT'
+                      ? 'Cards, photos, documents'
+                      : '${s.alwaysNeededDocuments} documents${s.questionCount > 0 ? ' + ${s.questionCount} question(s)' : ''}',
                   style: theme.textTheme.bodySmall,
                 ),
               ),

@@ -162,7 +162,7 @@ class _CropDialogState extends State<CropDialog> {
           Padding(
             padding: const EdgeInsets.all(12),
             child: Row(children: [
-              if (img != null) StraightenBar(turns: _turns, angle: _angle, onChanged: _rotate, dense: true),
+              if (img != null) StraightenBar(turns: _turns, angle: _angle, onChanged: _rotate, dense: true, sliderWidth: 320),
               if (_foundBox != null)
                 TextButton.icon(
                   onPressed: () => setState(() => _box = _foundBox!),

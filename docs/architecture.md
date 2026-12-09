@@ -189,3 +189,33 @@ backend/src/
 
 Same rules as the sibling projects: business logic only in Infrastructure services,
 endpoints only map `OperationResult` to HTTP status codes.
+
+
+## Print service (PRT)
+
+One service, category "Printing", portal key `none` (no e-Sevai). An application of it opens the print panel
+(`print_card_panel.dart`) instead of the e-Sevai steps. One upload for everything: the operator picks a scan or
+picture; the app finds the pieces (`scan-page/find`), the operator crops, turns and straightens them in the same
+split dialog and says what each piece is: "Card n - Front", "Card n - Back", "Photo" or "Document". The server cuts
+them for this request only (`scan-page/cut`, `ScanPageService.CutForPrint`: nothing is stored) and the browser lays
+them out on A4 or A3 sheets (`foundation/print_layout.dart`, 300 dpi) and prints them (`printSheets`).
+
+- Cards: the front and back with the same card number are merged side by side at 85.6 x 54 mm, thin cut lines, one pair per row.
+- Photos (35 x 45 mm only): on 4 x 6 inch ("6x4") photo sheets; one or more photos share a sheet (up to 8 copies together, e.g. 4 + 4), turned a quarter,
+  2 across and up to 4 down from the top left (4 = the top two rows). Not on A4 / A3; printed as its own document.
+- Documents: on a print page, Full / Half / Quarter page, one copy of each.
+- Cards and documents are put on print pages (Page 1, 2 ...), each with its paper (A4 / A3). Print buttons: all A4
+  sheets, all A3 sheets, all 6x4 sheets. More scans can be added (e.g. the backs on another page).
+
+- Folder on the shop PC: a Print application has its own folder in the Shop Agent's images folder, named by the operator
+  (`Job.FolderLabel`, set with `PUT /api/applications/{id}/folder-name`; one name, one application). The browser sends
+  the prepared pieces and the printed sheets straight to the agent on this PC (`127.0.0.1:47821`, `POST /save`,
+  `POST /delete`: only the server's own page, only inside the images folder); they never go through the server.
+  The browser also keeps a copy (IndexedDB, `foundation/local_store.dart`) so the application reopens as it was left.
+- Which PC: every application records the Shop PC (agent key) it was started on (`Job.AgentId` / `AgentName`, from the
+  X-Agent-Id header); the Applications list shows its name.
+- Save as a file: each Card (front and back merged, real size, no page), Photo and Document tile has a save button.
+  It opens a preview of the picture made smaller as a JPEG to a chosen file size (50 KB ... 2 MB or typed; the quality is
+  lowered first, never below 0.5, then the picture is made smaller, like a chat app), so the operator can zoom and
+  check it is readable, then saves it in the application's folder on this PC (agent `/save`) or downloads it. Done in the
+  browser (`web/index.html` cscImage, `foundation/image_compress.dart`, `widgets/file_save_dialog.dart`).

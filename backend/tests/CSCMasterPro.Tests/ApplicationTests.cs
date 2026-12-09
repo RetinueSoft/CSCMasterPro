@@ -26,6 +26,58 @@ public class ApplicationTests : IDisposable
         return (db, new ApplicationService(db, services, intake, _host.Store, _host.Storage));
     }
 
+    [Fact]
+    public async Task The_list_says_which_shop_PC_started_the_application_and_a_print_folder_gets_its_own_name()
+    {
+        var (db, _) = await Setup();
+        await using var _ = db;
+        var content = new ServiceContentService(db);
+        var services = new ServiceAvailabilityService(db, content);
+        await services.SetActiveAsync("PRT", true, _host.UserId, default);
+        var intake = new DocumentIntakeService(db, _host.Store, new FakeOcr(null), new AadhaarSecureQrDecoder(), _host.Storage);
+        // The operator's own PC: the agent key named "JPPC".
+        var pc = new ShopAgent { Id = Guid.NewGuid(), Name = "JPPC", KeyHash = "x", CreatedAt = DateTimeOffset.UtcNow, CreatedBy = _host.UserId };
+        db.ShopAgents.Add(pc);
+        await db.SaveChangesAsync();
+        var apps = new ApplicationService(db, services, intake, _host.Store, _host.Storage,
+            currentAgent: new CSCMasterPro.Infrastructure.Agents.CurrentAgent { Id = pc.Id });
+
+        var first = (await apps.CreateAsync(new CreateApplicationRequest("PRT", new Dictionary<string, string>()), _host.UserId, default)).Value!;
+        var second = (await apps.CreateAsync(new CreateApplicationRequest("PRT", new Dictionary<string, string>()), _host.UserId, default)).Value!;
+
+        Assert.All(await apps.ListAsync(default), item => Assert.Equal("JPPC", item.PcName));
+        pc.Name = "Counter 1";   // a renamed key shows its new name
+        await db.SaveChangesAsync();
+        Assert.All(await apps.ListAsync(default), item => Assert.Equal("Counter 1", item.PcName));
+
+        // One application, one folder: the operator's name is made safe; another application cannot take it.
+        var named = await apps.SetFolderNameAsync(first.Id, "Raja Kumar/2", default);
+        Assert.Equal("Raja Kumar_2", named.Value!.FolderName);
+        Assert.Equal(ResultStatus.Conflict, (await apps.SetFolderNameAsync(second.Id, "raja kumar_2", default)).Status);
+        Assert.Contains((await apps.ListAsync(default)), i => i.Id == first.Id && i.ApplicantName == "Raja Kumar_2");
+        var reset = await apps.SetFolderNameAsync(first.Id, "", default);
+        Assert.Matches(@"^\d{4}-\d{2}-\d{2}_PRT_[0-9a-f]{8}$", reset.Value!.FolderName!);   // the automatic name again
+    }
+
+    [Fact]
+    public async Task A_print_application_can_be_set_Complete_and_the_list_shows_it()
+    {
+        var (db, _) = await Setup();
+        await using var _ = db;
+        var services = new ServiceAvailabilityService(db, new ServiceContentService(db));
+        await services.SetActiveAsync("PRT", true, _host.UserId, default);
+        var intake = new DocumentIntakeService(db, _host.Store, new FakeOcr(null), new AadhaarSecureQrDecoder(), _host.Storage);
+        var apps = new ApplicationService(db, services, intake, _host.Store, _host.Storage);
+        var created = (await apps.CreateAsync(new CreateApplicationRequest("PRT", new Dictionary<string, string>()), _host.UserId, default)).Value!;
+        Assert.Equal(PortalStage.None, created.PortalStage);
+
+        var done = await apps.SetStageAsync(created.Id, new SetStageRequest(PortalStage.Complete, "Printed"), _host.UserId, default);
+
+        Assert.Equal(ResultStatus.Success, done.Status);
+        Assert.Equal(PortalStage.Complete, done.Value!.PortalStage);
+        Assert.Equal(PortalStage.Complete, (await apps.ListAsync(default)).Single(i => i.Id == created.Id).PortalStage);
+    }
+
     private static byte[] Png()
     {
         using var bmp = new SKBitmap(200, 120);

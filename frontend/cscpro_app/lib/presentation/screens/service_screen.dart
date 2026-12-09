@@ -41,7 +41,14 @@ class _ServiceScreenState extends ConsumerState<ServiceScreen> {
   @override
   void initState() {
     super.initState();
-    _refresh();
+    // The Print service has no documents or questions to show: open its application (the print screen) at once.
+    if (widget.serviceKey == 'PRT') {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _start();
+      });
+    } else {
+      _refresh();
+    }
   }
 
   Future<void> _refresh() async {
@@ -63,6 +70,12 @@ class _ServiceScreenState extends ConsumerState<ServiceScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.serviceKey == 'PRT') {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Print')),
+        body: const Center(child: CircularProgressIndicator()),
+      );
+    }
     final service = ref.watch(serviceProvider(widget.serviceKey));
     return Scaffold(
       appBar: AppBar(title: Text(service.value?.summary.name ?? 'Service')),

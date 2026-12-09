@@ -9,6 +9,7 @@ import '../../application/providers.dart';
 import '../../core_engine/models.dart';
 import '../../foundation/api_client.dart';
 import '../widgets/common.dart';
+import '../../foundation/local_store.dart';
 import '../../foundation/open_pdf.dart';
 import '../widgets/image_viewer.dart';
 import '../widgets/photo_crop.dart';
@@ -18,6 +19,7 @@ import '../widgets/tamil_text_field.dart';
 import '../widgets/crop_dialog.dart';
 import '../widgets/stage_chip.dart';
 import 'can_registration_dialog.dart';
+import 'print_card_panel.dart';
 
 /// One application: upload each needed document into its slot (grouped by whose
 /// document it is; two-sided ones have Front and Back), see what was read, and log in
@@ -137,6 +139,7 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
     if (second != true || !mounted) return;
     try {
       await ref.read(applicationRepositoryProvider).deleteApplication(a.id);
+      await localDelete('print:${a.id}'); // what the Print service kept in this browser
       if (!mounted) return;
       showMessage(context, 'Application deleted.');
       Navigator.of(context).pop();
@@ -361,6 +364,13 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
 
   Widget _body(BuildContext context, Application a) {
     final theme = Theme.of(context);
+    // Printing services have no e-Sevai steps: the print panel does the work.
+    if (a.serviceKey == 'PRT') {
+      return ListView(padding: const EdgeInsets.all(16), children: [
+        PrintCardPanel(application: a, onChanged: (updated) => setState(() => _app = updated)),
+        const SizedBox(height: 40),
+      ]);
+    }
     final labels = {for (final f in ref.watch(fieldCatalogProvider).value ?? <FieldInfo>[]) f.key: f.label};
     final ready = a.requiredUploaded == a.requiredSlots;
     return ListView(padding: const EdgeInsets.all(16), children: [

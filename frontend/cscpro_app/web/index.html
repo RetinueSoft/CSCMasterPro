@@ -41,6 +41,72 @@
     For more details:
     * https://docs.flutter.dev/platform-integration/web/initialization
   -->
+  <!-- A small store in this browser (IndexedDB): the Print service keeps its pieces here, on the shop PC. -->
+  <script>
+    window.cscStore = (function () {
+      function open() {
+        return new Promise(function (resolve, reject) {
+          var r = indexedDB.open('cscpro_local', 1);
+          r.onupgradeneeded = function () { r.result.createObjectStore('kv'); };
+          r.onsuccess = function () { resolve(r.result); };
+          r.onerror = function () { reject(r.error); };
+        });
+      }
+      function run(mode, fn) {
+        return open().then(function (db) {
+          return new Promise(function (resolve, reject) {
+            var t = db.transaction('kv', mode);
+            var q = fn(t.objectStore('kv'));
+            t.oncomplete = function () { resolve(q && q.result !== undefined ? q.result : null); };
+            t.onerror = function () { reject(t.error); };
+          });
+        });
+      }
+      return {
+        get: function (k) { return run('readonly', function (s) { return s.get(k); }); },
+        set: function (k, v) { return run('readwrite', function (s) { return s.put(v, k); }).then(function () { return true; }); },
+        del: function (k) { return run('readwrite', function (s) { return s.delete(k); }).then(function () { return true; }); }
+      };
+    })();
+  </script>
+  <!-- Makes a picture smaller as a JPEG, like a chat app does: as sharp as the wanted file size allows. -->
+  <script>
+    window.cscImage = {
+      // bytes: a PNG/JPEG; target: the wanted file size in bytes. Tries the full size first and keeps the best
+      // quality (0.5 .. 0.92) that fits; when even 0.5 is too big the picture is made smaller and tried again.
+      compress: async function (bytes, target) {
+        var bitmap = await createImageBitmap(new Blob([bytes]));
+        var W = bitmap.width, H = bitmap.height;
+        async function encode(scale, quality) {
+          var w = Math.max(1, Math.round(W * scale)), h = Math.max(1, Math.round(H * scale));
+          var c = document.createElement('canvas');
+          c.width = w; c.height = h;
+          var g = c.getContext('2d');
+          g.fillStyle = '#fff'; g.fillRect(0, 0, w, h);
+          g.imageSmoothingQuality = 'high';
+          g.drawImage(bitmap, 0, 0, w, h);
+          var blob = await new Promise(function (r) { c.toBlob(r, 'image/jpeg', quality); });
+          return { blob: blob, width: w, height: h, quality: quality };
+        }
+        var scales = [1, 0.85, 0.72, 0.6, 0.5, 0.42, 0.35, 0.3, 0.25, 0.2, 0.15];
+        var result = null, met = false;
+        for (var i = 0; i < scales.length && !met; i++) {
+          var lo = 0.5, hi = 0.92;
+          var low = await encode(scales[i], lo);
+          result = low;
+          if (low.blob.size > target) continue;
+          met = true;
+          for (var k = 0; k < 6; k++) {
+            var mid = (lo + hi) / 2;
+            var t = await encode(scales[i], mid);
+            if (t.blob.size <= target) { result = t; lo = mid; } else { hi = mid; }
+          }
+        }
+        var data = new Uint8Array(await result.blob.arrayBuffer());
+        return { bytes: data, width: result.width, height: result.height, quality: result.quality, met: met, originalWidth: W, originalHeight: H };
+      }
+    };
+  </script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>
