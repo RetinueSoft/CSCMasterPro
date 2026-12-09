@@ -59,6 +59,25 @@ public class ApplicationTests : IDisposable
         Assert.Matches(@"^\d{4}-\d{2}-\d{2}_PRT_[0-9a-f]{8}$", reset.Value!.FolderName!);   // the automatic name again
     }
 
+    [Fact]
+    public async Task A_print_application_can_be_set_Complete_and_the_list_shows_it()
+    {
+        var (db, _) = await Setup();
+        await using var _ = db;
+        var services = new ServiceAvailabilityService(db, new ServiceContentService(db));
+        await services.SetActiveAsync("PRT", true, _host.UserId, default);
+        var intake = new DocumentIntakeService(db, _host.Store, new FakeOcr(null), new AadhaarSecureQrDecoder(), _host.Storage);
+        var apps = new ApplicationService(db, services, intake, _host.Store, _host.Storage);
+        var created = (await apps.CreateAsync(new CreateApplicationRequest("PRT", new Dictionary<string, string>()), _host.UserId, default)).Value!;
+        Assert.Equal(PortalStage.None, created.PortalStage);
+
+        var done = await apps.SetStageAsync(created.Id, new SetStageRequest(PortalStage.Complete, "Printed"), _host.UserId, default);
+
+        Assert.Equal(ResultStatus.Success, done.Status);
+        Assert.Equal(PortalStage.Complete, done.Value!.PortalStage);
+        Assert.Equal(PortalStage.Complete, (await apps.ListAsync(default)).Single(i => i.Id == created.Id).PortalStage);
+    }
+
     private static byte[] Png()
     {
         using var bmp = new SKBitmap(200, 120);

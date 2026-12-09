@@ -14,6 +14,9 @@ external String _createObjectUrl(JSObject blob);
 @JS('window.open')
 external void _windowOpen(String url, String target);
 
+@JS('window.open')
+external JSAny? _windowOpenWith(String url, String target, String features);
+
 /// Opens a PDF in a new browser tab (the web app runs in the browser).
 void openPdf(Uint8List bytes) {
   final blob = _Blob([bytes.toJS].toJS, {'type': 'application/pdf'}.jsify() as JSObject);
@@ -52,5 +55,7 @@ void printSheets(List<Uint8List> pages, String paper) {
       '<script>var n=${urls.length};function loaded(){if(--n===0)setTimeout(function(){window.print()},300)}</script>'
       '</body></html>';
   final page = _Blob([html.toJS].toJS, {'type': 'text/html'}.jsify() as JSObject);
-  _windowOpen(_createObjectUrl(page), '_blank');
+  // 'noopener': the print window gets a process of its own, so drawing its big pictures and the print preview
+  // does not hold up this app's page (and closing it leaves the app as it was).
+  _windowOpenWith(_createObjectUrl(page), '_blank', 'noopener');
 }

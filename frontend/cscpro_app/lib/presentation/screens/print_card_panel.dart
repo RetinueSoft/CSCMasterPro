@@ -15,6 +15,7 @@ import '../../foundation/print_layout.dart';
 import '../widgets/common.dart';
 import '../widgets/piece_edit_dialog.dart';
 import '../widgets/scan_split_dialog.dart';
+import '../widgets/stage_chip.dart';
 
 /// The Print service (PRT): one upload for everything. The operator picks a scan or picture, separates
 /// the pieces (crop, turn, straighten) and says what each is: "Card n - Front", "Card n - Back", "Photo"
@@ -59,6 +60,10 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
   bool _busy = false;
   /// Print documents already sent to the printer ('A4', 'A3', '6×4'); when all that are shown are printed the application is Complete.
   final Set<String> _printed = {};
+  /// Sheets being made right now (a print button waits for them), and the restore of a saved application (which must
+  /// not forget what was already printed).
+  int _working = 0;
+  bool _restoring = false;
 
   final _folderName = TextEditingController();
   String get _storeKey => 'print:${widget.application.id}';
@@ -99,6 +104,7 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
         _storeKey,
         jsonEncode({
           'pages': [for (final p in _pages) {'paper': p.paper, 'documentSize': p.documentSize}],
+          'printed': _printed.toList(),
           'items': [
             for (final e in _items.entries) {'key': e.key, 'label': e.value.label, 'page': e.value.page, 'qty': e.value.qty, 'bytes': base64Encode(e.value.bytes)},
           ],
@@ -140,20 +146,6 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
 
   /// The names the pictures were written under (a name is kept until the picture is removed).
   final Map<String, String> _onDiskStems = {};
-
-  /// A print button was pressed: the sheets that went to the printer are kept in the folder too.
-  Future<void> _saveSheets(String kind, List<Uint8List> sheets, {String? folder}) async {
-    folder ??= widget.application.folderName;
-    final agent = folder == null ? null : await LocalAgent.find();
-    if (agent == null) return;
-    _lastPrinted[kind] = sheets;
-    for (var i = 0; i < sheets.length; i++) {
-      await agent.savePicture(folder!, 'printed-${kind.replaceAll('×', 'x')}-${i + 1}', sheets[i]);
-    }
-  }
-
-  /// The sheets last sent to the printer, by kind (kept so a renamed folder gets them again).
-  final Map<String, List<Uint8List>> _lastPrinted = {};
 
   /// The operator gave this application's folder on the shop PC a name (one application, one folder): the folder
   /// itself is renamed on the shop PC, with the pictures in it (no new folder, nothing left behind).
@@ -206,11 +198,13 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
   Future<void> _restore() async {
     final text = await localGet(_storeKey);
     if (text == null || !mounted) return;
+    _restoring = true;
     setState(() => _busy = true);
     try {
       final data = jsonDecode(text) as Map<String, dynamic>;
       final pages = (data['pages'] as List).cast<Map<String, dynamic>>();
       final items = (data['items'] as List).cast<Map<String, dynamic>>();
+      _printed.addAll(((data['printed'] ?? []) as List).cast<String>()); // what was already sent to the printer
       setState(() {
         for (final p in _pages) {
           p.dispose();
@@ -235,6 +229,7 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
     } catch (_) {
       // An unreadable copy is ignored: start empty.
     } finally {
+      _restoring = false;
       if (mounted) setState(() => _busy = false);
     }
   }
@@ -410,12 +405,14 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
       if (mounted) {
         setState(() {
           _photoSheets[sheet] = image;
-          _printed.remove(photoPaper);
+          if (!_restoring) _printed.remove(photoPaper);
           _photoProblems.remove(sheet);
         });
       }
     } on ArgumentError catch (err) {
       if (mounted) setState(() => (_photoSheets.remove(sheet), _photoProblems[sheet] = '${err.message}'));
+    } finally {
+      _save(); // the photos are kept in the browser and in the application's folder on this PC
     }
   }
 
@@ -429,11 +426,17 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
 
   /// Makes again only what changed: the given print pages and photo sheets. The others stay as they are.
   Future<void> _refresh({Set<int> pages = const {}, Set<int> photos = const {}}) async {
-    for (final g in photos) {
-      await _rebuildPhoto(g);
-    }
-    for (final i in pages) {
-      await _rebuild(i);
+    if (mounted) setState(() => _working++);
+    try {
+      for (final g in photos) {
+        await _rebuildPhoto(g);
+      }
+      for (final i in pages) {
+        await _rebuild(i);
+      }
+    } finally {
+      if (mounted) setState(() => _working--);
+      _save();
     }
   }
 
@@ -460,7 +463,7 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
       }
       final sheets = await PrintLayout.page(entries, page.paper,
           documentSize: page.documentSize);
-      _printed.remove(page.paper);
+      if (!_restoring) _printed.remove(page.paper); // changed by the operator: it has to be printed again
       if (mounted) setState(() => page.sheets = sheets);
     } on ArgumentError catch (e) {
       if (mounted) setState(() => (page.sheets = [], page.problem = '${e.message}'));
@@ -477,8 +480,8 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
   /// application is marked Complete (nothing to press by hand).
   Future<void> _printDocument(String kind, List<Uint8List> sheets, String paper) async {
     printSheets(sheets, paper);
-    _saveSheets(kind, sheets); // a copy of what was printed, in the application's folder on this PC
     _printed.add(kind);
+    _save(); // what was printed is kept, so printing the rest after reopening still completes it
     final shown = {for (final p in _paperList) if (_sheetsOf(p).isNotEmpty) p, if (_photoSheets.isNotEmpty) photoPaper};
     if (_printed.containsAll(shown) && widget.application.portalStage != 'Complete') await _done();
   }
@@ -489,8 +492,11 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
     try {
       final a = await ref.read(applicationRepositoryProvider).setStage(widget.application.id, 'Complete', 'Printed');
       widget.onChanged(a);
+      if (mounted) showMessage(context, 'Everything is printed: the application is Complete.');
     } on ApiException catch (e) {
       if (mounted) showMessage(context, e.message, error: true);
+    } catch (e) {
+      if (mounted) showMessage(context, 'The status could not be set to Complete: $e', error: true);
     }
   }
 
@@ -841,6 +847,8 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
         if (!e.key.startsWith('card')) (_) => _singleTile(theme, e),
     ];
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Align(alignment: Alignment.centerRight, child: StageChip(stage: widget.application.portalStage)),
+      const SizedBox(height: 6),
       Text(
           'One upload for everything. Separate the pieces, crop and turn each one upright, and say what it is: "Card n - Front", '
           '"Card n - Back", "Photo" or "Document". You can add more scans (e.g. the backs on another page). Then choose the print page of '
@@ -932,14 +940,14 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
           if (_sheetsOf(paper).isNotEmpty)
             FilledButton.icon(
               style: FilledButton.styleFrom(shape: const StadiumBorder()),
-              onPressed: () => _printDocument(paper, _sheetsOf(paper), paper),
+              onPressed: _working > 0 || _busy ? null : () => _printDocument(paper, _sheetsOf(paper), paper),
               icon: const Icon(Icons.print_outlined, size: 18),
               label: Text('Print all $paper (${_sheetsOf(paper).length} sheet${_sheetsOf(paper).length == 1 ? '' : 's'})'),
             ),
         if (_photoSheets.isNotEmpty)
           FilledButton.icon(
             style: FilledButton.styleFrom(shape: const StadiumBorder()),
-            onPressed: () => _printDocument(photoPaper, [for (final k in _photoSheets.keys.toList()..sort()) _photoSheets[k]!], photoPaper),
+            onPressed: _working > 0 || _busy ? null : () => _printDocument(photoPaper, [for (final k in _photoSheets.keys.toList()..sort()) _photoSheets[k]!], photoPaper),
             icon: const Icon(Icons.print_outlined, size: 18),
             label: Text('Print all 6×4 (${_photoSheets.length} sheet${_photoSheets.length == 1 ? '' : 's'})'),
           ),
