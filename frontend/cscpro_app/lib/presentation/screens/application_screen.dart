@@ -1338,6 +1338,8 @@ class _PortalDocumentsCardState extends ConsumerState<_PortalDocumentsCard> {
   final Map<String, String> _previewProblems = {};
   /// Document types the operator ticked as readable.
   final Set<String> _readable = {};
+  /// Pictures that stay on the shop PC: shown by the Shop Agent's window there, not here.
+  final Set<String> _inAgentWindow = {};
   /// The photo's 35 x 45 frame the operator placed, "x,y,w,h" (none: the robot's own frame).
   final Map<String, String> _crops = {};
   bool _working = false;
@@ -1387,6 +1389,7 @@ class _PortalDocumentsCardState extends ConsumerState<_PortalDocumentsCard> {
         setState(() {
           _previews[r.portalText] = null;
           _previewProblems[r.portalText] = e.message;
+          if (e.statusCode == 409 && e.message.contains('open in the Shop Agent window')) _inAgentWindow.add(r.portalText);
         });
       }
     }
@@ -1487,14 +1490,25 @@ class _PortalDocumentsCardState extends ConsumerState<_PortalDocumentsCard> {
   void _check() {
     _previews.clear();
     _previewProblems.clear();
+    _inAgentWindow.clear();
     _readable.clear();
     _crops.clear();
     _run(() => ref.read(applicationRepositoryProvider).portalDocuments(widget.application.id),
         'Reading the e-Sevai upload page…');
   }
 
+  /// Opens the picture in the Shop Agent's window once more (after it was closed).
+  Future<void> _openAgain(PortalDocumentRow r) async {
+    setState(() {
+      _previews.remove(r.portalText);
+      _inAgentWindow.remove(r.portalText);
+    });
+    await _loadPreviews();
+  }
+
+  /// "Upload only" takes the pictures ticked Readable; "go to payment" every one (all are ticked then).
   void _upload({required bool goToPayment}) {
-    final rows = _pending;
+    final rows = goToPayment ? _pending : _pending.where((r) => _readable.contains(r.portalText)).toList();
     _run(
       () => ref.read(applicationRepositoryProvider).uploadPortalDocuments(
           widget.application.id, rows, {for (final e in _numbers.entries) e.key: e.value.text.trim()},
@@ -1554,7 +1568,14 @@ class _PortalDocumentsCardState extends ConsumerState<_PortalDocumentsCard> {
         width: 260,
         child: Column(mainAxisSize: MainAxisSize.min, children: [
           Text(_previewProblems[r.portalText] ?? 'No picture.',
-              style: TextStyle(fontSize: 12, color: Theme.of(context).colorScheme.error), textAlign: TextAlign.center),
+              style: TextStyle(fontSize: 12, color: _inAgentWindow.contains(r.portalText) ? null : Theme.of(context).colorScheme.error),
+              textAlign: TextAlign.center),
+          if (_inAgentWindow.contains(r.portalText))
+            TextButton.icon(
+              onPressed: _working ? null : () => _openAgain(r),
+              icon: const Icon(Icons.open_in_new, size: 16),
+              label: const Text('Open again'),
+            ),
           if (r.slot != null)
             TextButton.icon(
               onPressed: _working ? null : () => _uploadMissing(r),
@@ -1601,6 +1622,7 @@ class _PortalDocumentsCardState extends ConsumerState<_PortalDocumentsCard> {
     final docs = _docs;
     final pending = _pending;
     final allChecked = pending.every((r) => _readable.contains(r.portalText));
+    final ticked = pending.where((r) => _readable.contains(r.portalText)).length;
     final allOnPortal = docs != null && docs.rows.isNotEmpty && docs.rows.every((r) => r.uploaded);
     return Card(
       child: Padding(
@@ -1662,7 +1684,7 @@ class _PortalDocumentsCardState extends ConsumerState<_PortalDocumentsCard> {
                         controlAffinity: ListTileControlAffinity.leading,
                         title: const Text('Readable', style: TextStyle(fontSize: 13)),
                         value: _readable.contains(r.portalText),
-                        onChanged: _working || _previews[r.portalText] == null
+                        onChanged: _working || (_previews[r.portalText] == null && !_inAgentWindow.contains(r.portalText))
                             ? null
                             : (v) => setState(() => v == true ? _readable.add(r.portalText) : _readable.remove(r.portalText)),
                       ),
@@ -1715,9 +1737,9 @@ class _PortalDocumentsCardState extends ConsumerState<_PortalDocumentsCard> {
             Row(mainAxisAlignment: MainAxisAlignment.end, children: [
               if (pending.isNotEmpty)
                 OutlinedButton.icon(
-                  onPressed: _working || !allChecked ? null : () => _upload(goToPayment: false),
+                  onPressed: _working || ticked == 0 ? null : () => _upload(goToPayment: false),
                   icon: const Icon(Icons.cloud_upload_outlined),
-                  label: Text('Upload ${pending.length} only'),
+                  label: Text(ticked == 0 ? 'Upload only' : 'Upload $ticked only'),
                 ),
               const SizedBox(width: 8),
               FilledButton.icon(
@@ -1739,7 +1761,8 @@ class _PortalDocumentsCardState extends ConsumerState<_PortalDocumentsCard> {
             if (pending.isNotEmpty && !allChecked)
               const Align(
                 alignment: Alignment.centerRight,
-                child: Text('Tick "Readable" on every picture first.', style: TextStyle(fontSize: 12)),
+                child: Text('Tick "Readable" to upload those pictures. Payment needs every picture ticked.',
+                    style: TextStyle(fontSize: 12)),
               ),
           ],
           if (_working) const Padding(padding: EdgeInsets.only(top: 8), child: LinearProgressIndicator()),

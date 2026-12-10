@@ -115,16 +115,15 @@ public sealed partial class PortalRobotService
             foreach (var f in map.Fields)
             {
                 if (!await OnPageAsync(form, f)) continue;
+                var box = f.Kind == FormFieldKind.Date ? await DateBoxAsync(form, f.Selector) : form.Locator(f.Selector).First;
                 var shown = f.Kind switch
                 {
                     FormFieldKind.Radio => await CheckedRadioText(form, f.Selector),
                     FormFieldKind.Check => await form.Locator(f.Selector).First.IsCheckedAsync() ? "Yes" : "No",
-                    // RichFaces dates have an ...InputDate box; others (GWT) the id itself.
-                    FormFieldKind.Date => await ShownValueAsync(form, $"[id='{f.Selector}InputDate'], [id='{f.Selector}']"),
+                    FormFieldKind.Date => await ShownValueAsync(box),
                     _ => await ShownValueAsync(form, f.Selector),
                 };
-                var box = f.Kind == FormFieldKind.Date ? $"[id='{f.Selector}InputDate'], [id='{f.Selector}']" : f.Selector;
-                if (f.Kind != FormFieldKind.Radio && shown is null && !await form.Locator(box).First.IsVisibleAsync()) continue;
+                if (f.Kind != FormFieldKind.Radio && shown is null && !await box.IsVisibleAsync()) continue;
                 fields.Add(new(f.Name, f.Label, "text", shown, null, false, true));
             }
             return OperationResult<PortalFormDto>.Success(new PortalFormDto(fields, "review",
