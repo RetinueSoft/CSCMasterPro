@@ -622,7 +622,7 @@ Future<void> _confirmDelete(BuildContext context, String question, Future<void> 
 // ---------------- Storage (Shop Agent) ----------------
 
 /// The Shop Agent on the shop PC: whether it is connected, the folder it keeps application
-/// images in, and the key it connects with. Images stay on the shop PC; only paths come here.
+/// images in, and the key it connects with. Full pictures stay on the shop PC; the server keeps compressed copies.
 class _StorageTab extends ConsumerStatefulWidget {
   const _StorageTab();
 

@@ -43,7 +43,9 @@ public class RetentionWorker(IServiceScopeFactory scopes, ILogger<RetentionWorke
         foreach (var doc in expired)
         {
             store.DeleteFile(doc.StoredFileName);
-            db.CustomerDocuments.Remove(doc);
+            // The full picture is on a shop PC: only this copy goes; the record (path, details) stays.
+            if (doc.LocalPath is not null) (doc.StoredFileName, doc.DeleteAfter) = ("", null);
+            else db.CustomerDocuments.Remove(doc);
             db.Audit(SystemUserId, AuditActions.DocumentExpired, doc.CustomerId, doc.Id);
         }
         await db.SaveChangesAsync(ct);

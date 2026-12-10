@@ -167,10 +167,11 @@ class _PieceEditDialogState extends State<PieceEditDialog> {
   }
 
   /// A labelled slider as long as the tools panel allows.
-  Widget _slider(String label, double value, double min, double max, void Function(double) onChanged, {String? shown}) => Row(children: [
+  Widget _slider(String label, double value, double min, double max, void Function(double) onChanged, {String? shown, Widget? trailing}) => Row(children: [
         SizedBox(width: 84, child: Text(label, style: const TextStyle(fontSize: 13))),
         Expanded(child: Slider(value: value.clamp(min, max), min: min, max: max, onChanged: onChanged)),
         SizedBox(width: 48, child: Text(shown ?? value.toStringAsFixed(1), textAlign: TextAlign.end, style: const TextStyle(fontSize: 13))),
+        ?trailing,
       ]);
 
   /// The tools, on the right: turn, straighten, crop, colours.
@@ -182,7 +183,8 @@ class _PieceEditDialogState extends State<PieceEditDialog> {
           const Spacer(),
           TextButton(onPressed: _turns == 0 && _angle == 0 ? null : () => _rotate(0, 0), child: const Text('Original')),
         ]),
-        _slider('Straighten', _angle, -45, 45, (v) => _rotate(_turns, v), shown: '${_angle.toStringAsFixed(1)}°'),
+        _slider('Straighten', _angle, -45, 45, (v) => _rotate(_turns, v), shown: '${_angle.toStringAsFixed(1)}°',
+            trailing: StraightenSteps(angle: _angle, onChanged: (v) => _rotate(_turns, v))),
         const Divider(height: 28),
         Text('Crop', style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 4),

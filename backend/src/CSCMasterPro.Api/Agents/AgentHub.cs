@@ -151,6 +151,9 @@ public class ShopAgentGateway(IHubContext<AgentHub> hub, AgentConnections connec
     public Task<AgentReading> PickAndReadAsync(AgentPickRequest request, CancellationToken ct) =>
         Agent.InvokeAsync<AgentReading>("PickAndRead", request, ct);
 
+    public Task<string?> SaveAsync(AgentSaveRequest request, CancellationToken ct) =>
+        Agent.InvokeAsync<string?>("Save", request, ct);
+
     public Task ViewAsync(AgentViewRequest request, CancellationToken ct) => Agent.SendAsync("View", request, ct);
 
     public Task DeleteAsync(string path, CancellationToken ct) => Agent.SendAsync("Delete", path, ct);

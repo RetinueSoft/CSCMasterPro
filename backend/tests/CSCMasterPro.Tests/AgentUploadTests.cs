@@ -6,6 +6,7 @@ using CSCMasterPro.Infrastructure.Agents;
 using CSCMasterPro.Infrastructure.Applications;
 using CSCMasterPro.Infrastructure.Documents;
 using CSCMasterPro.Infrastructure.Services;
+using CSCMasterPro.Infrastructure.Storage;
 using Microsoft.EntityFrameworkCore;
 
 namespace CSCMasterPro.Tests;
@@ -26,9 +27,14 @@ public class AgentUploadTests : IDisposable
         public List<string> Deleted = [];
         public Guid Id = Guid.NewGuid();
         public Dictionary<Guid, FakeAgent> Others = [];
-        public AgentStatus Status => new(Online, "SHOP-PC", @"D:\CSC Applications", true, "0.1.0", DateTimeOffset.UtcNow, Id: Id, Label: "Counter 1");
+        public AgentStatus Status => new(Online, "SHOP-PC", @"D:\CSC Applications", true, Version, DateTimeOffset.UtcNow, Id: Id, Label: "Counter 1");
         public IShopAgent ForAgent(Guid agentId) => agentId == Id ? this : Others.GetValueOrDefault(agentId) ?? new FakeAgent { Online = false, Id = agentId };
         public Task<AgentReading> PickAndReadAsync(AgentPickRequest request, CancellationToken ct) { LastPick = request; return Task.FromResult(Next); }
+        public string Version = "0.1.0";
+        public List<AgentSaveRequest> Saved = [];
+        public bool SaveFails;
+        public Task<string?> SaveAsync(AgentSaveRequest request, CancellationToken ct)
+        { if (SaveFails) return Task.FromResult<string?>(null); Saved.Add(request); return Task.FromResult<string?>($@"D:\CSC Applications\{request.Folder}\{request.FileBaseName}.jpg"); }
         public Task ViewAsync(AgentViewRequest request, CancellationToken ct) { LastView = request; return Task.CompletedTask; }
         public Task DeleteAsync(string path, CancellationToken ct) { Deleted.Add(path); return Task.CompletedTask; }
         public Task<AgentInfo> SetFolderAsync(string folder, CancellationToken ct) => Task.FromResult(new AgentInfo("SHOP-PC", folder, true, "0.1.0"));
@@ -47,6 +53,103 @@ public class AgentUploadTests : IDisposable
         var app = (await apps.CreateAsync(new CreateApplicationRequest("REV-103", new Dictionary<string, string> { ["occupation"] = "salaried" }),
             _host.UserId, default)).Value!;
         return (db, apps, agent, app);
+    }
+
+    private static byte[] BigPicture()
+    {
+        using var bitmap = new SkiaSharp.SKBitmap(3000, 2200);
+        var random = new Random(1);
+        for (var x = 0; x < 3000; x += 3)
+            for (var y = 0; y < 2200; y += 3)
+                bitmap.SetPixel(x, y, new SkiaSharp.SKColor((byte)random.Next(256), (byte)random.Next(256), (byte)random.Next(256)));
+        using var image = SkiaSharp.SKImage.FromBitmap(bitmap);
+        return image.Encode(SkiaSharp.SKEncodedImageFormat.Jpeg, 95).ToArray();
+    }
+
+    [Fact]
+    public async Task A_browser_upload_goes_full_to_the_shop_pc_and_the_server_keeps_it_compressed()
+    {
+        var (db, apps, agent, a) = await Setup();
+        await using var _ = db;
+        agent.Version = "0.2.6";
+        var picture = BigPicture();
+
+        var r = await apps.UploadAsync(a.Id, "photo", DocumentSide.Single, picture, "photo.jpg", "image/jpeg", _host.UserId, default);
+
+        Assert.Equal(ResultStatus.Success, r.Status);
+        var sent = Assert.Single(agent.Saved);
+        Assert.Equal("photo", sent.FileBaseName);
+        Assert.Equal(picture.Length, sent.Content.Length);
+        var stored = await db.CustomerDocuments.SingleAsync();
+        Assert.Equal(agent.Id, stored.AgentId);
+        // The app shows the folder on the shop PC, not the server's.
+        Assert.Equal($@"D:\CSC Applications\{r.Value!.FolderName}", Assert.Single(r.Value.ShopPcFolders!).Path);
+        var up = r.Value!.Slots.Single(s => s.DocumentKey == "photo").Upload!;
+        var kept = (await apps.GetFileAsync(a.Id, up.Id, _host.UserId, default)).Value.Content;
+        Assert.True(kept.Length < picture.Length / 2);
+        using var small = SkiaSharp.SKBitmap.Decode(kept);
+        Assert.Equal(ImageTools.ServerCopySide, small.Width);
+
+        // The copy expires; the record and the path on the shop PC stay.
+        await RetentionWorker.DeleteExpiredAsync(db, _host.Store, DateTimeOffset.UtcNow.AddDays(400), default);
+        stored = await db.CustomerDocuments.SingleAsync();
+        Assert.Equal("", stored.StoredFileName);
+        Assert.NotNull(stored.LocalPath);
+    }
+
+    [Fact]
+    public async Task An_upload_made_without_an_agent_is_sent_to_the_shop_pc_when_one_connects()
+    {
+        var (db, apps, agent, a) = await Setup();
+        await using var _ = db;
+        agent.Version = "0.2.6";
+        agent.Online = false;
+        await apps.UploadAsync(a.Id, "photo", DocumentSide.Single, BigPicture(), "photo.jpg", "image/jpeg", _host.UserId, default);
+        Assert.Null((await db.CustomerDocuments.SingleAsync()).LocalPath);
+
+        agent.Online = true;
+        // The PC could not write it: the server's picture stays as it is, to be sent again.
+        var before = (await db.CustomerDocuments.SingleAsync()).StoredFileName;
+        agent.SaveFails = true;
+        Assert.Equal(0, await apps.SendToShopPcAsync(agent, default));
+        Assert.Equal(before, (await db.CustomerDocuments.SingleAsync()).StoredFileName);
+        Assert.NotNull(await _host.Store.ReadFileAsync(before, default));
+        agent.SaveFails = false;
+        Assert.Equal(1, await apps.SendToShopPcAsync(agent, default));
+        Assert.NotNull((await db.CustomerDocuments.SingleAsync()).LocalPath);
+        Assert.Equal(0, await apps.SendToShopPcAsync(agent, default));
+    }
+
+    [Fact]
+    public async Task A_file_picked_on_the_shop_pc_leaves_its_compressed_copy_on_the_server()
+    {
+        var (db, apps, agent, a) = await Setup();
+        await using var _ = db;
+        var copy = ImageTools.ServerCopy(BigPicture()).Content;
+        agent.Next = new AgentReading(false, @"D:\x\photo.png", "p.png", "image/png", DocumentType.Other, [], [], null, null, null, Copy: copy);
+
+        var up = (await apps.UploadFromAgentAsync(a.Id, "photo", DocumentSide.Single, _host.UserId, default)).Value!
+            .Slots.Single(s => s.DocumentKey == "photo").Upload!;
+
+        Assert.False(up.OnShopPc);   // the server has a copy to show
+        Assert.Equal(copy, (await apps.GetFileAsync(a.Id, up.Id, _host.UserId, default)).Value.Content);
+        Assert.Equal(@"D:\x\photo.png", (await db.CustomerDocuments.SingleAsync()).LocalPath);
+    }
+
+    [Fact]
+    public async Task A_picture_the_browser_already_saved_on_the_pc_is_not_sent_there_again()
+    {
+        var (db, apps, agent, a) = await Setup();
+        await using var _ = db;
+        agent.Version = "0.2.6";
+        const string path = @"D:\CSC Applications\x\photo.jpg";
+
+        await apps.UploadAsync(a.Id, "photo", DocumentSide.Single, BigPicture(), "photo.jpg", "image/jpeg", _host.UserId, default, path);
+
+        Assert.Empty(agent.Saved);   // sending the smaller one would replace the full picture there
+        var stored = await db.CustomerDocuments.SingleAsync();
+        Assert.Equal((path, agent.Id), (stored.LocalPath, stored.AgentId!.Value));
+        Assert.Equal(0, await apps.SendToShopPcAsync(agent, default));
     }
 
     private static ExtractedField F(string key, string value) => new(key, value, FieldSource.Ocr, 0.8f);

@@ -167,6 +167,9 @@ public record UploadSlot(
     string Whose, string WhoseLabel, bool Optional, UploadedDocument? Upload, string Stage = DocumentStages.Start,
     bool Ocr = true);   // read when uploaded (else kept as a picture only)
 
+/// A folder on a shop PC and that PC's name.
+public record ShopPcFolder(string Path, string? Pc);
+
 public record ApplicationDto(
     Guid Id, string ServiceKey, string ServiceCode, string ServiceName, CSCMasterPro.Domain.Entities.JobStatus Status,
     IReadOnlyDictionary<string, string> Answers, IReadOnlyList<UploadSlot> Slots,
@@ -174,10 +177,12 @@ public record ApplicationDto(
     string? AadhaarMasked = null, bool FullAadhaarKnown = false, string? CanNumber = null, string? FolderPath = null,
     bool HasPortalForm = false, bool DocumentsCompleted = false, bool AlreadyApplied = false,
     CSCMasterPro.Domain.Entities.PortalStage PortalStage = CSCMasterPro.Domain.Entities.PortalStage.None, string? Mobile = null,
-    string? FolderName = null);
+    string? FolderName = null,
+    IReadOnlyList<ShopPcFolder>? ShopPcFolders = null);
+// ShopPcFolders: where the shop PCs keep the full pictures of the uploads (what the app shows).
 // FolderName: the application's folder name ("2026-12-05_PRT_3f2a9c1d"), the same on the server and in the Shop Agent's folder.
 // HasPortalForm: the robot can fill this service's application form (a recorded form map exists).
-// FolderPath: where plain copies of this application's uploads are kept on this PC.
+// FolderPath: where the server keeps plain copies of this application's uploads.
 // AadhaarMasked / FullAadhaarKnown: from the uploaded Aadhaar (the full number never leaves the server).
 // RequiredSlots / RequiredUploaded count only "at the start" documents; "before payment"
 // documents are asked for at the payment step.

@@ -51,7 +51,8 @@ public class LocalStore(AgentSettings settings, CardReader reader)
             var plain = Path.Combine(folder, baseName + (isPdf ? ".pdf" : Extension(keep, sourcePath)));
             File.WriteAllBytes(plain, keep);
             return new AgentReading(false, plain, info.Name, ContentType(plain), DocumentType.Other, [], 
-                isPdf ? ["PDF kept on this PC; it is not read automatically. Type its details if needed."] : [], null, null, null);
+                isPdf ? ["PDF kept on this PC; it is not read automatically. Type its details if needed."] : [], null, null, null,
+                Copy: ImageTools.ServerCopy(keep).Content);
         }
 
         var read = ReadImage(bytes, request.ExpectedCard, autoTurn: true, out var upright);
@@ -59,7 +60,19 @@ public class LocalStore(AgentSettings settings, CardReader reader)
         var stored = upright ?? Normalized(bytes) ?? bytes;
         var path = Path.Combine(folder, baseName + Extension(stored, sourcePath));
         File.WriteAllBytes(path, stored);
-        return read with { Path = path, FileName = info.Name, ContentType = ContentType(path) };
+        return read with { Path = path, FileName = info.Name, ContentType = ContentType(path), Copy = ImageTools.ServerCopy(stored).Content };
+    }
+
+    /// Keeps a picture the server received (a browser upload, a piece of a scanned page).
+    public string Save(AgentSaveRequest request)
+    {
+        var folder = Path.Combine(Root, Safe(request.Folder));
+        Directory.CreateDirectory(folder);
+        var baseName = Safe(request.FileBaseName);
+        DeleteVariants(folder, baseName);
+        var path = Path.Combine(folder, baseName + (request.Content is [0x25, 0x50, 0x44, 0x46, ..] ? ".pdf" : Extension(request.Content, "")));
+        File.WriteAllBytes(path, request.Content);
+        return path;
     }
 
     /// Reads a kept file again after the operator turned it (quarter turns clockwise, as
@@ -85,7 +98,11 @@ public class LocalStore(AgentSettings settings, CardReader reader)
             if (newPath != path) File.Delete(path);
             File.WriteAllBytes(newPath, keep);
         }
-        return read with { Path = newPath, FileName = Path.GetFileName(newPath), ContentType = ContentType(newPath) };
+        return read with
+        {
+            Path = newPath, FileName = Path.GetFileName(newPath), ContentType = ContentType(newPath),
+            Copy = ImageTools.ServerCopy(keep ?? bytes).Content,
+        };
     }
 
     public void Delete(string path)

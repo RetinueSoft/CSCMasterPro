@@ -469,13 +469,16 @@ public sealed partial class PortalRobotService
             ct.ThrowIfCancellationRequested();
             if (f.Kind == FormFieldKind.Button)
             {
-                // e.g. "Add" after a family member: pressed once that member has a name.
-                if (string.IsNullOrWhiteSpace(values.GetValueOrDefault(f.PressWhen ?? ""))) continue;
-                await page.Locator(f.Selector).First.ClickAsync();
-                await SettleListsAsync(page);
-                var refused = (await PortalMessagesAsync(page)).Concat(await RedTextsAsync(page)).Distinct().Where(IsErrorText).ToList();
-                if (refused.Count > 0) problems.Add($"{f.PressWhen}: {string.Join(" ", refused)}");
-                logger.LogInformation("Form button {Field}: pressed", f.Name);
+                // e.g. "Add" after a family member: pressed once that member has a name. The next
+                // member uses the same boxes, so it waits until e-Sevai has put this one in its list.
+                var added = values.GetValueOrDefault(f.PressWhen ?? "")?.Trim() ?? "";
+                if (added.Length == 0) continue;
+                var named = map.First(x => x.Name == f.PressWhen);
+                if (await PressAddAsync(page, f, named, added, ct) is { } refused)
+                {
+                    problems.Add($"{named.Label}: {refused}");
+                    break;   // typing the next one would overwrite this one's boxes
+                }
                 continue;
             }
             if (f.Auto && f.Guess == FormGuess.Appellation)
@@ -520,6 +523,53 @@ public sealed partial class PortalRobotService
         }
         return problems;
     }
+
+    /// Presses a form's "Add" and waits for e-Sevai to take the entry: the name shows in one more
+    /// table cell (its list), or e-Sevai empties the name box. Null when added; else why not.
+    private async Task<string?> PressAddAsync(IPage page, FormField button, FormField named, string name, CancellationToken ct)
+    {
+        var box = page.Locator(named.Selector).First;
+        var typed = (await box.InputValueAsync()).Trim();   // as typed (cut to the box's length)
+        if (typed.Length > 0) name = typed;
+        async Task<List<string>> Answers() =>
+            [.. (await PortalMessagesAsync(page)).Concat(await RedTextsAsync(page)).Distinct().Where(IsErrorText)];
+        _lastDialog = null;
+        var earlier = (await Answers()).ToHashSet();
+        var before = await CellsShowingAsync(page, name);
+        await page.Locator(button.Selector).First.ClickAsync();
+        var started = DateTime.UtcNow;
+        while (true)
+        {
+            await Task.Delay(500, ct);
+            await WaitLoadAsync(page);
+            var listed = await CellsShowingAsync(page, name) > before;
+            if (listed || await box.InputValueAsync() == "")
+            {
+                logger.LogInformation("Form button {Field}: added ({How})", button.Name, listed ? "in the list" : "boxes emptied");
+                await RecordLayoutAsync(page, "form-list-layout.txt");   // the list's shape (no names), for the developer
+                await SettleListsAsync(page);
+                return null;
+            }
+            var errors = (await Answers()).Where(t => !earlier.Contains(t)).ToList();
+            var waited = DateTime.UtcNow - started;
+            if (errors.Count > 0 && waited > TimeSpan.FromSeconds(2)) return string.Join(" ", errors);
+            if (waited > TimeSpan.FromSeconds(25)) break;
+        }
+        logger.LogWarning("Form button {Field}: e-Sevai did not add the entry", button.Name);
+        await RecordLayoutAsync(page, "form-list-layout.txt");
+        return "e-Sevai did not add it to its list (the next ones were not filled). Look at the e-Sevai window (Show browser window)";
+    }
+
+    /// How many table cells show exactly this text (what is typed in a box does not count).
+    private static Task<int> CellsShowingAsync(IPage page, string text) =>
+        page.EvaluateAsync<int>("""
+            t => {
+              const clean = s => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+              const wanted = clean(t);
+              return Array.from(document.querySelectorAll('td'))
+                .filter(c => !c.querySelector('table, input, select') && clean(c.textContent) === wanted).length;
+            }
+            """, text);
 
     /// What a text or date box shows on e-Sevai now (null when empty); a date as yyyy-MM-dd.
     private static async Task<string?> PortalValueAsync(IPage page, FormField f)

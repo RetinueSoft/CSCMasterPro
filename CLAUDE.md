@@ -21,6 +21,10 @@ Sibling repos follow the same patterns: `../IDManageraNew` (Clean Architecture,
   (decided 2026-12-08), pressed after the operator saw the fee: the robot picks Cash, ticks the
   terms and presses Make Payment, then brings e-Sevai's result page back to print. Never on its own.
 - ID images and Aadhaar data stay on the shop PC: no cloud OCR or upload.
+- Exception (decided by the shop 2026-12-10): our own server (VPS) keeps a compressed copy of every
+  application upload (`ImageTools.ServerCopy`); the full picture is kept in the Shop Agent's folder on a
+  shop PC. The server also reads (OCR / QR) the application uploads the browser sends it. Print pictures
+  are not kept on the server. Nothing goes to any third party; never widen this.
 - Exception (decided by the shop 2026-12-08): English-to-Tamil typing in Tamil boxes sends only
   the word being typed (English letters, no digits) through our server to Google Input Tools
   (`TamilTypingService`). Nothing read from ID cards is sent; never widen this.

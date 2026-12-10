@@ -132,7 +132,20 @@ public class ApplicationService(
             job.Documents.Count > 0 || Directory.Exists(folder.PathFor(job)) ? folder.PathFor(job) : null,
             service is not null && PortalFormMaps.ServiceForms.ContainsKey(service.Code),
             job.DocumentsCompletedAt is not null, job.AlreadyApplied, job.PortalStage, job.Mobile,
-            ApplicationFolder.FolderName(job)));
+            ApplicationFolder.FolderName(job), await ShopPcFoldersAsync(job, ct)));
+    }
+
+    /// The folders on shop PCs holding this application's uploads, from the paths the agents gave.
+    private async Task<List<ShopPcFolder>> ShopPcFoldersAsync(Job job, CancellationToken ct)
+    {
+        var ids = job.Documents.Select(d => d.CustomerDocumentId).ToList();
+        var files = await db.CustomerDocuments.AsNoTracking().Where(c => ids.Contains(c.Id) && c.LocalPath != null)
+            .Select(c => new { c.LocalPath, c.AgentId }).ToListAsync(ct);
+        var names = await db.ShopAgents.AsNoTracking().ToDictionaryAsync(a => a.Id, a => a.Name, ct);
+        // A Windows path, also when the server runs on Linux: cut at the last separator by hand.
+        return files.Select(f => new ShopPcFolder(f.LocalPath![..Math.Max(0, f.LocalPath!.LastIndexOfAny(['\\', '/']))],
+                f.AgentId is { } pc && names.TryGetValue(pc, out var name) ? name : null))
+            .Where(f => f.Path.Length > 0).Distinct().OrderBy(f => f.Pc).ThenBy(f => f.Path).ToList();
     }
 
     /// The operator pressed Complete on the documents step: every required start document is
@@ -155,7 +168,7 @@ public class ApplicationService(
     /// without reading; ID images are read (Aadhaar QR, OCR).
     public async Task<OperationResult<ApplicationDto>> UploadAsync(
         Guid id, string documentKey, DocumentSide side, byte[] content, string fileName, string contentType,
-        Guid userId, CancellationToken ct)
+        Guid userId, CancellationToken ct, string? shopPcPath = null)
     {
         var job = await db.Jobs.Include(j => j.Documents).FirstOrDefaultAsync(j => j.Id == id, ct);
         if (job is null) return OperationResult<ApplicationDto>.NotFound("Application not found.");
@@ -179,6 +192,11 @@ public class ApplicationService(
         var now = DateTimeOffset.UtcNow;
         // Added to the set, not only to job.Documents: with its Id already set, EF would
         // otherwise take it for an existing row and UPDATE it.
+        // The full picture goes to the shop PC's folder; the server keeps a compressed copy. With no
+        // agent connected now, the copy is sent to a shop PC when one connects (SendToShopPcAsync).
+        if (shopPcPath is { Length: > 0 and <= 500 } && (currentAgent?.Id ?? agent?.Status.Id) is { } pc)
+            (stored.LocalPath, stored.AgentId) = (shopPcPath, pc);   // this PC's browser already saved the full picture there
+        await KeepOnShopPcAsync(agent, job, documentKey, side, stored, ct);
         db.JobDocuments.Add(new JobDocument
         {
             Id = Guid.NewGuid(), JobId = job.Id, DocumentKey = documentKey, Side = side, CustomerDocumentId = stored.Id,
@@ -218,7 +236,7 @@ public class ApplicationService(
 
     /// Upload through the Shop Agent: the agent opens the Windows "Open" dialog on the shop
     /// PC, keeps the picked file in its folder and reads it there. Only the path and the
-    /// details read come here; the image never leaves the shop PC.
+    /// details read and a compressed copy come here; the full picture stays on the shop PC.
     public async Task<OperationResult<ApplicationDto>> UploadFromAgentAsync(
         Guid id, string documentKey, DocumentSide side, Guid userId, CancellationToken ct)
     {
@@ -250,6 +268,7 @@ public class ApplicationService(
             UploadedAt = now, UploadedBy = userId,
             DeleteAfter = null,   // no image here; the row keeps the encrypted number and the path
         };
+        if (read.Copy is { Length: > 0 } copy) await KeepServerCopyAsync(stored, copy, ct);
         db.CustomerDocuments.Add(stored);
         db.JobDocuments.Add(new JobDocument
         {
@@ -261,6 +280,7 @@ public class ApplicationService(
         });
         job.UpdatedAt = now;
         await db.SaveChangesAsync(ct);
+        if (stored.StoredFileName.Length > 0) await CopyToFolderAsync(job, documentKey, side, stored, ct);
         await UpdateStatusAsync(job, ct);
         return await GetAsync(id, ct);
     }
@@ -299,6 +319,7 @@ public class ApplicationService(
         doc.OcrText = read.OcrText;
         stored.Type = read.Type;
         if (read.Path is not null) stored.LocalPath = read.Path;
+        if (read.Copy is { Length: > 0 } copy) await KeepServerCopyAsync(stored, copy, ct);
         if (read.AadhaarNumber is { } aadhaar)
         {
             stored.DocumentNumberEncrypted = store.ProtectAadhaar(aadhaar);
@@ -308,7 +329,71 @@ public class ApplicationService(
         var job = await db.Jobs.FirstAsync(j => j.Id == id, ct);
         job.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
+        if (read.Copy is { Length: > 0 }) await CopyToFolderAsync(job, doc.DocumentKey, doc.Side, stored, ct);
         return OperationResult.Success();
+    }
+
+    /// The server's own (compressed, encrypted) copy of an upload whose full picture is on a shop PC.
+    /// Kept Storage:RetentionDays; the record and the path stay after it is removed.
+    private async Task KeepServerCopyAsync(CustomerDocument stored, byte[] copy, CancellationToken ct)
+    {
+        var old = stored.StoredFileName;
+        stored.StoredFileName = await store.SaveFileAsync(copy, ct);
+        if (old.Length > 0) store.DeleteFile(old);
+        stored.ContentType = copy is [0xFF, 0xD8, ..] ? "image/jpeg" : stored.ContentType;
+        stored.DeleteAfter = DateTimeOffset.UtcNow.AddDays(storage.RetentionDays);
+    }
+
+    /// Sends the server's picture of an upload to a shop PC's folder (when that PC's agent can take it),
+    /// then leaves only a compressed copy here.
+    /// onlyIfKept: leave the server's picture as it is when the PC did not take it.
+    private async Task KeepOnShopPcAsync(IShopAgent? target, Job job, string documentKey, DocumentSide side, CustomerDocument stored,
+        CancellationToken ct, bool onlyIfKept = false)
+    {
+        if (await store.ReadFileAsync(stored.StoredFileName, ct) is not { } full) return;
+        if (stored.LocalPath is null && CanSave(target?.Status))
+        {
+            try
+            {
+                var path = await target!.SaveAsync(new AgentSaveRequest(
+                    ApplicationFolder.FolderName(job), ApplicationFolder.BaseName(documentKey, side), full), ct);
+                if (path is not null) (stored.LocalPath, stored.AgentId) = (path, target.Status.Id);
+            }
+            catch (Exception) when (!ct.IsCancellationRequested) { /* not saved there: sent again later */ }
+        }
+        if (onlyIfKept && stored.LocalPath is null) return;
+        var (small, jpeg) = ImageTools.ServerCopy(full);
+        if (small == full) return;
+        var old = stored.StoredFileName;
+        stored.StoredFileName = await store.SaveFileAsync(small, ct);
+        store.DeleteFile(old);
+        if (jpeg) stored.ContentType = "image/jpeg";
+    }
+
+    /// Can this agent keep a picture sent to it? (0.2.6 and later.)
+    public static bool CanSave(AgentStatus? status) =>
+        status is { Online: true, FolderWritable: true } && Version.TryParse(status.Version, out var v) && v >= new Version(0, 2, 6);
+
+    /// Uploads that no shop PC has yet (made while no agent was connected, or before agents kept
+    /// them) are sent to this PC. Returns how many it took.
+    public async Task<int> SendToShopPcAsync(IShopAgent target, CancellationToken ct, int max = 20)
+    {
+        if (!CanSave(target.Status)) return 0;
+        var waiting = await (from d in db.JobDocuments
+                             join c in db.CustomerDocuments on d.CustomerDocumentId equals c.Id
+                             where c.LocalPath == null && c.StoredFileName != ""
+                             select new { Doc = d, Stored = c }).Take(max).ToListAsync(ct);
+        var sent = 0;
+        foreach (var w in waiting)
+        {
+            var job = await db.Jobs.FirstAsync(j => j.Id == w.Doc.JobId, ct);
+            await KeepOnShopPcAsync(target, job, w.Doc.DocumentKey, w.Doc.Side, w.Stored, ct, onlyIfKept: true);
+            if (w.Stored.LocalPath is null) continue;
+            await db.SaveChangesAsync(ct);
+            await CopyToFolderAsync(job, w.Doc.DocumentKey, w.Doc.Side, w.Stored, ct);
+            sent++;
+        }
+        return sent;
     }
 
     private const string AgentOffline =

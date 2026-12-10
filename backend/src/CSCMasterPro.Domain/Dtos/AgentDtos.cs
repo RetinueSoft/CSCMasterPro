@@ -3,8 +3,8 @@ using CSCMasterPro.Domain.Entities;
 namespace CSCMasterPro.Domain.Dtos;
 
 // Messages between the server and the Shop Agent (a tray program on the shop PC that
-// connects out to the server). Images stay on the shop PC: only paths and the details
-// read from them travel.
+// connects out to the server). The full pictures are kept on the shop PC; the server keeps
+// only a compressed copy of each application upload (the shop's decision, 2026-12-10).
 
 /// Server -> agent: let the operator pick a file (Windows "Open" dialog), copy it into
 /// {agent folder}/{Folder}/{FileBaseName}.ext and read it when Read is true.
@@ -16,7 +16,12 @@ public record AgentPickRequest(string Folder, string FileBaseName, DocumentType?
 public record AgentReading(
     bool Cancelled, string? Path, string? FileName, string? ContentType, DocumentType Type,
     IReadOnlyList<ExtractedField> Fields, IReadOnlyList<string> Warnings, string? OcrText,
-    string? AadhaarNumber, string? Masked, string? Error = null);
+    string? AadhaarNumber, string? Masked, string? Error = null, byte[]? Copy = null);
+// Copy: the compressed copy the server keeps (agents before 0.2.6 send none).
+
+/// Server -> agent: keep this picture as {agent folder}/{Folder}/{FileBaseName}.ext (an upload that
+/// came through the browser or was cut from a scanned page). The agent answers with its path.
+public record AgentSaveRequest(string Folder, string FileBaseName, byte[] Content);
 
 /// Server -> agent: show one image in the agent's viewer window (rotate, zoom, Read again).
 public record AgentViewRequest(Guid ApplicationId, Guid JobDocumentId, string Path, string Title, DocumentType? ExpectedCard, bool CanRead);

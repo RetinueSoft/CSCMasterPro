@@ -72,8 +72,9 @@ public sealed class LocalEndpoint : IAsyncDisposable
             label = settings.Label.Length > 0 ? settings.Label : Environment.MachineName,
             version = AgentConnection.Version,
         }));
-        // The Print service keeps its prepared pictures in the application's folder on this PC:
-        // POST /save?folder=2026-12-09_PRT_3f2a9c1d&file=card1-front   (body: the picture, JPEG or PNG)
+        // The web app keeps full pictures in the application's folder on this PC (application uploads and
+        // split pieces; Print's prepared pictures):
+        // POST /save?folder=2026-12-09_PRT_3f2a9c1d&file=card1-front   (body: JPEG, PNG, WebP or PDF) -> { path }
         // POST /delete?folder=...&file=...
         // Only inside the images folder; only the server's own page may call it (see the origin check above).
         app.MapPost("/save", async (HttpContext http) =>
@@ -83,16 +84,23 @@ public sealed class LocalEndpoint : IAsyncDisposable
             await http.Request.Body.CopyToAsync(memory);
             if (memory.Length == 0 || memory.Length > 40 * 1024 * 1024) return Results.BadRequest(new { error = "The picture is empty or too large." });
             var bytes = memory.ToArray();
-            var jpeg = bytes.Length > 2 && bytes[0] == 0xFF && bytes[1] == 0xD8;
+            var ext = bytes switch
+            {
+                [0xFF, 0xD8, ..] => ".jpg",
+                [0x25, 0x50, 0x44, 0x46, ..] => ".pdf",
+                [0x52, 0x49, 0x46, 0x46, ..] => ".webp",
+                _ => ".png",
+            };
             Directory.CreateDirectory(dir);
-            foreach (var old in new[] { ".jpg", ".png" }) File.Delete(Path.Combine(dir, stem + old));   // a picture is one file
-            await File.WriteAllBytesAsync(Path.Combine(dir, stem + (jpeg ? ".jpg" : ".png")), bytes);
-            return Results.Ok();
+            foreach (var old in Kept) File.Delete(Path.Combine(dir, stem + old));   // a picture is one file
+            var path = Path.GetFullPath(Path.Combine(dir, stem + ext));
+            await File.WriteAllBytesAsync(path, bytes);
+            return Results.Json(new { path });
         });
         app.MapPost("/delete", (HttpContext http) =>
         {
             if (!TryTarget(settings, http, out var dir, out var stem)) return Results.BadRequest(new { error = "Bad folder or file name." });
-            foreach (var ext in new[] { ".jpg", ".png" }) File.Delete(Path.Combine(dir, stem + ext));
+            foreach (var ext in Kept) File.Delete(Path.Combine(dir, stem + ext));
             return Results.Ok();
         });
         // Is there a folder with this name in the images folder, and how many files are in it? GET /exists?folder=name
@@ -134,6 +142,8 @@ public sealed class LocalEndpoint : IAsyncDisposable
         });
         return app;
     }
+
+    private static readonly string[] Kept = [".jpg", ".jpeg", ".png", ".webp", ".bmp", ".pdf"];
 
     private static string SafeName(string name) => string.Concat(name.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' ? c : '_'));
 

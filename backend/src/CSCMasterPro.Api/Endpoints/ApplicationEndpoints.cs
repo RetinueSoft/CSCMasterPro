@@ -27,16 +27,18 @@ public static class ApplicationEndpoints
         group.MapGet("/{id:guid}", async (Guid id, ApplicationService s, CancellationToken ct) =>
             (await s.GetAsync(id, ct)).ToHttpResult());
 
-        // One file into one slot; side = single / front / back.
+        // One file into one slot; side = single / front / back. shopPcPath: where this PC's agent already
+        // keeps the full picture (the browser saved it there and sends a compressed one here).
         group.MapPost("/{id:guid}/documents/{documentKey}/{side}", async (
-            Guid id, string documentKey, DocumentSide side, IFormFile file, HttpContext http, ApplicationService s, CancellationToken ct) =>
+            Guid id, string documentKey, DocumentSide side, IFormFile file, [Microsoft.AspNetCore.Mvc.FromForm] string? shopPcPath,
+            HttpContext http, ApplicationService s, CancellationToken ct) =>
         {
             if (file.Length > DocumentIntakeService.MaxBytes)
                 return Results.BadRequest(new { error = "The file is larger than 15 MB." });
             using var memory = new MemoryStream();
             await file.CopyToAsync(memory, ct);
             return (await s.UploadAsync(id, documentKey, side, memory.ToArray(), file.FileName, file.ContentType,
-                http.User.UserId(), ct)).ToHttpResult();
+                http.User.UserId(), ct, shopPcPath)).ToHttpResult();
         }).DisableAntiforgery();
 
         // Delete an application (the app asks the operator twice first).

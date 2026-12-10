@@ -439,6 +439,20 @@ public sealed partial class PortalRobotService
         return table;
     }
 
+    /// The shape of the page's tables (as above, no names or numbers) to {data}/{file}.
+    private async Task RecordLayoutAsync(IPage page, string file)
+    {
+        try
+        {
+            string[] lines = [$"{DateTimeOffset.Now:u}  {page.Url}", await page.EvaluateAsync<string>(LayoutScript)];
+            await File.WriteAllLinesAsync(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(options.ProfileDir))!, file), lines);
+        }
+        catch (Exception ex) when (ex is PlaywrightException or IOException)
+        {
+            logger.LogWarning(ex, "Could not write the page layout");
+        }
+    }
+
     // Each table: visible?, nested tables, id/class, headings (th text), and the shape of the
     // first rows' cells (digits:13 / text / empty / radio / input), never the cell text itself.
     private const string LayoutScript = """

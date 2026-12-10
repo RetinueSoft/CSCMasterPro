@@ -14,6 +14,9 @@ public interface IShopAgent
     /// Opens the file dialog on the shop PC and waits for the operator (up to the token's timeout).
     Task<AgentReading> PickAndReadAsync(AgentPickRequest request, CancellationToken ct);
 
+    /// Keeps a picture in the agent's folder; its path there.
+    Task<string?> SaveAsync(AgentSaveRequest request, CancellationToken ct);
+
     /// Opens the image in the agent's viewer window and returns at once.
     Task ViewAsync(AgentViewRequest request, CancellationToken ct);
 

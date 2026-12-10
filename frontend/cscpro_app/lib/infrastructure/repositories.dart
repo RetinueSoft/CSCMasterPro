@@ -153,9 +153,11 @@ class ApplicationRepository {
   Future<Application> get(String id) =>
       _api.call((d) => d.get('/api/applications/$id'), (data) => Application.fromJson(data));
 
-  Future<Application> upload(String id, UploadSlot slot, String fileName, Uint8List bytes) => _api.call(
+  /// [shopPcPath]: where this PC's agent already keeps the full picture ([bytes] is then a compressed one).
+  Future<Application> upload(String id, UploadSlot slot, String fileName, Uint8List bytes, {String? shopPcPath}) => _api.call(
       (d) => d.post('/api/applications/$id/documents/${slot.documentKey}/${slot.side}',
-          data: FormData.fromMap({'file': MultipartFile.fromBytes(bytes, filename: fileName)})),
+          data: FormData.fromMap({'file': MultipartFile.fromBytes(bytes, filename: fileName), 'shopPcPath': ?shopPcPath}),
+          options: Options(receiveTimeout: const Duration(minutes: 3))),
       (data) => Application.fromJson(data));
 
   /// Deletes the application with its uploads (after the operator confirmed twice).
@@ -196,13 +198,6 @@ class ApplicationRepository {
               Rect.fromLTWH((b['x'] as num).toDouble(), (b['y'] as num).toDouble(), (b['w'] as num).toDouble(), (b['h'] as num).toDouble()),
           ]);
 
-  /// Cuts the pieces out of the scanned page and saves each in its document slot.
-  Future<Application> splitScanPage(String id, String fileName, Uint8List bytes, List<Map<String, dynamic>> pieces) => _api.call(
-      (d) => d.post('/api/applications/$id/scan-page/split',
-          data: FormData.fromMap({'file': MultipartFile.fromBytes(bytes, filename: fileName), 'pieces': jsonEncode(pieces)}),
-          options: Options(receiveTimeout: const Duration(minutes: 3))),
-      (data) => Application.fromJson(data));
-
   /// The operator names this application's folder on the shop PC (Print); empty = the automatic name.
   /// mode: null = set it (refused when another application has the name), 'check', 'replace' (take the name over) or
   /// 'number' (the name or the first free "name 2", "name 3" ...; [exclude] = folders already on the shop PC).
@@ -210,20 +205,12 @@ class ApplicationRepository {
       (d) => d.put('/api/applications/$id/folder-name', data: {'name': name, 'mode': mode, 'exclude': exclude}),
       (data) => Application.fromJson(data));
 
-  /// Print services: the pieces cut out of the scanned page and turned, as pictures (nothing is saved).
+  /// The pieces cut out of a scanned page and turned, as pictures (nothing is saved by this call).
   Future<List<Uint8List>> cutScanPieces(String id, String fileName, Uint8List bytes, List<Map<String, dynamic>> pieces) => _api.call(
       (d) => d.post('/api/applications/$id/scan-page/cut',
           data: FormData.fromMap({'file': MultipartFile.fromBytes(bytes, filename: fileName), 'pieces': jsonEncode(pieces)}),
           options: Options(receiveTimeout: const Duration(minutes: 3))),
       (data) => [for (final p in data['pieces'] as List) base64Decode(p as String)]);
-
-  /// Upload through the Shop Agent: the file dialog opens on the shop PC and the image
-  /// stays there. Waits while the operator picks the file (up to 5 minutes).
-  Future<Application> uploadViaAgent(String id, UploadSlot slot) => _api.call(
-      (d) => d.post('/api/applications/$id/agent/upload',
-          data: {'documentKey': slot.documentKey, 'side': slot.side},
-          options: Options(receiveTimeout: const Duration(minutes: 6))),
-      (data) => Application.fromJson(data));
 
   /// Opens an upload kept on the shop PC in the agent's viewer window.
   Future<void> viewOnAgent(String id, String uploadId) => _api.call(
