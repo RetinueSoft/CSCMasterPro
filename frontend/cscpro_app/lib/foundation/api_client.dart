@@ -71,10 +71,10 @@ class LocalAgent {
   /// Renames the application's folder on this PC (its pictures stay in it). 'moved', 'missing' (nothing to move),
   /// 'exists' (the new name is already a folder on this PC), 'old' (this PC's agent is an older version that cannot
   /// rename folders) or 'error'.
-  Future<(String, String?)> renameFolder(String from, String to) async {
+  Future<(String, String?)> renameFolder(String from, String to, {bool replace = false}) async {
     try {
       final r = await Dio().post('http://127.0.0.1:$port/rename',
-          queryParameters: {'from': from, 'to': to}, options: Options(validateStatus: (_) => true));
+          queryParameters: {'from': from, 'to': to, if (replace) 'replace': 'true'}, options: Options(validateStatus: (_) => true));
       if (r.statusCode == 404 || r.statusCode == 405) return ('old', null); // an older agent that cannot rename folders
       if (r.statusCode == 409) return ('exists', (r.data is Map ? r.data['error'] : null) as String?);
       if (r.statusCode == 200 && r.data is Map) return ((r.data['result'] ?? 'error') as String, null);
@@ -82,6 +82,16 @@ class LocalAgent {
     } catch (_) {
       return ('error', null);
     }
+  }
+
+  /// Is there a folder with this name in this PC's images folder (and how many files are in it)? null: no answer
+  /// (an older agent, or not running).
+  Future<(bool, int)?> folderInfo(String name) async {
+    try {
+      final r = await Dio().get('http://127.0.0.1:$port/exists', queryParameters: {'folder': name});
+      if (r.data is Map && r.data['exists'] != null) return (r.data['exists'] as bool, (r.data['files'] ?? 0) as int);
+    } catch (_) {}
+    return null;
   }
 
   Future<void> deletePicture(String folder, String file) async {

@@ -193,7 +193,11 @@ public record ApplicationListItem(
 public record MobileRequest(string? Mobile);
 
 /// The folder name the operator gave this application (Print), or empty for the automatic name.
-public record FolderNameRequest(string? Name);
+public record FolderNameRequest(string? Name, string? Mode = null, List<string>? Exclude = null);
+// Mode: null = set it (refused when another application has the name); "check" = only say whether it is free;
+// "replace" = take the name from the application that has it (that one goes back to its automatic name);
+// "number" = the name, or the first "name 2", "name 3" ... that is free (names in Exclude count as taken: folders
+// that already exist on the shop PC).
 
 /// The operator sets the e-Sevai stage by hand (a step done outside the app); Note says why.
 public record SetStageRequest(CSCMasterPro.Domain.Entities.PortalStage Stage, string? Note);

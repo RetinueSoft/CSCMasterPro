@@ -95,8 +95,19 @@ public sealed class LocalEndpoint : IAsyncDisposable
             foreach (var ext in new[] { ".jpg", ".png" }) File.Delete(Path.Combine(dir, stem + ext));
             return Results.Ok();
         });
+        // Is there a folder with this name in the images folder, and how many files are in it? GET /exists?folder=name
+        app.MapGet("/exists", (HttpContext http) =>
+        {
+            var name = SafeFolder(http.Request.Query["folder"].ToString());
+            var root = Path.GetFullPath(settings.Folder);
+            var dir = Path.GetFullPath(Path.Combine(root, name));
+            if (name.Length == 0 || !dir.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return Results.BadRequest(new { error = "Bad folder name." });
+            var exists = Directory.Exists(dir);
+            return Results.Json(new { exists, files = exists ? Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Length : 0 });
+        });
+
         // Renaming an application's folder: the folder itself is renamed (its pictures stay in it), no new one is made.
-        // POST /rename?from=old&to=new -> { result: "moved" | "missing" } or 409 when the new name is already a folder.
+        // POST /rename?from=old&to=new[&replace=true] -> { result: "moved" | "missing" } or 409 when the new name is already a folder.
         app.MapPost("/rename", (HttpContext http) =>
         {
             var from = SafeFolder(http.Request.Query["from"].ToString());
@@ -108,8 +119,15 @@ public sealed class LocalEndpoint : IAsyncDisposable
             if (!source.StartsWith(root, StringComparison.OrdinalIgnoreCase) || !target.StartsWith(root, StringComparison.OrdinalIgnoreCase))
                 return Results.BadRequest(new { error = "Bad folder name." });
             if (!Directory.Exists(source)) return Results.Json(new { result = "missing" });
-            if (!string.Equals(source, target, StringComparison.OrdinalIgnoreCase) && Directory.Exists(target))
-                return Results.Json(new { error = "A folder with that name already exists on this PC." }, statusCode: StatusCodes.Status409Conflict);
+            var sameFolder = string.Equals(source, target, StringComparison.OrdinalIgnoreCase);
+            if (!sameFolder && Directory.Exists(target))
+            {
+                // replace=true: the operator chose to replace the folder that is there (asked in the app first).
+                if (http.Request.Query["replace"] != "true")
+                    return Results.Json(new { error = "A folder with that name already exists on this PC." }, statusCode: StatusCodes.Status409Conflict);
+                try { Directory.Delete(target, recursive: true); }
+                catch (IOException e) { return Results.Json(new { error = e.Message }, statusCode: StatusCodes.Status409Conflict); }
+            }
             try { Directory.Move(source, target); }
             catch (IOException e) { return Results.Json(new { error = e.Message }, statusCode: StatusCodes.Status409Conflict); }   // e.g. open in Explorer
             return Results.Json(new { result = "moved" });

@@ -66,18 +66,48 @@ public class ApplicationService(
         return list;
     }
 
-    /// The operator names this application's folder on the shop PC (Print: one folder per application). A name
-    /// another application already uses is refused, so each application keeps its own folder. Empty: the automatic name.
-    public async Task<OperationResult<ApplicationDto>> SetFolderNameAsync(Guid id, string? name, CancellationToken ct)
+    /// The operator names this application's folder on the shop PC (Print: one folder per application). By default a
+    /// name another application already uses is refused. Modes: "check" (only say whether it is free), "replace" (this
+    /// application takes the name; the one that had it goes back to its automatic name), "number" (the name, or the
+    /// first free "name 2", "name 3" ...; names in <paramref name="exclude"/> are folders already on the shop PC).
+    /// Empty name: the automatic name.
+    public async Task<OperationResult<ApplicationDto>> SetFolderNameAsync(
+        Guid id, string? name, CancellationToken ct, string? mode = null, IReadOnlyList<string>? exclude = null)
     {
         var job = await db.Jobs.FirstOrDefaultAsync(j => j.Id == id, ct);
         if (job is null) return OperationResult<ApplicationDto>.NotFound("Application not found.");
         var label = string.IsNullOrWhiteSpace(name) ? null : ApplicationFolder.SafeFolderLabel(name);
-        if (label is { Length: > 60 }) return OperationResult<ApplicationDto>.Invalid("The folder name is too long (60 letters at most).");
+        if (label is { Length: > 56 }) return OperationResult<ApplicationDto>.Invalid("The folder name is too long (56 letters at most).");
         if (label is not null)
         {
-            var taken = await db.Jobs.AnyAsync(j => j.Id != id && j.FolderLabel != null && j.FolderLabel.ToLower() == label.ToLower(), ct);
-            if (taken) return OperationResult<ApplicationDto>.Conflict("Another application already uses this folder name. Give this one its own.");
+            var others = await db.Jobs.Where(j => j.Id != id && j.FolderLabel != null).Select(j => new { j.Id, j.FolderLabel }).ToListAsync(ct);
+            bool Held(string l) => others.Any(o => string.Equals(o.FolderLabel, l, StringComparison.OrdinalIgnoreCase));
+            bool Taken(string l) => Held(l) || (exclude?.Any(x => string.Equals(x, l, StringComparison.OrdinalIgnoreCase)) ?? false);
+            switch (mode)
+            {
+                case "check":
+                    return Held(label)
+                        ? OperationResult<ApplicationDto>.Conflict("Another application already uses this folder name.")
+                        : await GetAsync(id, ct);
+                case "replace":
+                    foreach (var o in others.Where(o => string.Equals(o.FolderLabel, label, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var other = await db.Jobs.FirstAsync(j => j.Id == o.Id, ct);
+                        other.FolderLabel = null;   // back to its automatic name
+                    }
+                    break;
+                case "number":
+                    if (Taken(label))
+                    {
+                        var n = 2;
+                        while (Taken($"{label} {n}")) n++;
+                        label = $"{label} {n}";
+                    }
+                    break;
+                default:
+                    if (Held(label)) return OperationResult<ApplicationDto>.Conflict("Another application already uses this folder name. Give this one its own.");
+                    break;
+            }
         }
         job.FolderLabel = label;
         job.UpdatedAt = DateTimeOffset.UtcNow;
