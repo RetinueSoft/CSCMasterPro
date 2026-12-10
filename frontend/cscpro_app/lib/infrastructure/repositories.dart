@@ -204,8 +204,11 @@ class ApplicationRepository {
       (data) => Application.fromJson(data));
 
   /// The operator names this application's folder on the shop PC (Print); empty = the automatic name.
-  Future<Application> setFolderName(String id, String name) => _api.call(
-      (d) => d.put('/api/applications/$id/folder-name', data: {'name': name}), (data) => Application.fromJson(data));
+  /// mode: null = set it (refused when another application has the name), 'check', 'replace' (take the name over) or
+  /// 'number' (the name or the first free "name 2", "name 3" ...; [exclude] = folders already on the shop PC).
+  Future<Application> setFolderName(String id, String name, {String? mode, List<String> exclude = const []}) => _api.call(
+      (d) => d.put('/api/applications/$id/folder-name', data: {'name': name, 'mode': mode, 'exclude': exclude}),
+      (data) => Application.fromJson(data));
 
   /// Print services: the pieces cut out of the scanned page and turned, as pictures (nothing is saved).
   Future<List<Uint8List>> cutScanPieces(String id, String fileName, Uint8List bytes, List<Map<String, dynamic>> pieces) => _api.call(

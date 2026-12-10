@@ -63,7 +63,10 @@ public sealed class ViewerForm : Form
     {
         _original?.Dispose();
         using var stream = new MemoryStream(File.ReadAllBytes(_path));   // no file lock
-        _original = Image.FromStream(stream);
+        // A full copy: Windows reads the pixels of a picture from a stream only when it draws it, so
+        // drawing after the stream is closed fails ("A generic error occurred in GDI+").
+        using var read = Image.FromStream(stream);
+        _original = new Bitmap(read);
         _turns = 0;
         Show(_original);
     }

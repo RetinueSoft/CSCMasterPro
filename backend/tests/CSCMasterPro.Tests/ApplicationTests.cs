@@ -55,6 +55,15 @@ public class ApplicationTests : IDisposable
         Assert.Equal("Raja Kumar_2", named.Value!.FolderName);
         Assert.Equal(ResultStatus.Conflict, (await apps.SetFolderNameAsync(second.Id, "raja kumar_2", default)).Status);
         Assert.Contains((await apps.ListAsync(default)), i => i.Id == first.Id && i.ApplicantName == "Raja Kumar_2");
+        // A taken name: "check" only says so; "number" adds a number (skipping names that exist on the shop PC);
+        // "replace" takes the name over and the other application goes back to its automatic name.
+        Assert.Equal(ResultStatus.Conflict, (await apps.SetFolderNameAsync(second.Id, "Raja Kumar_2", default, "check")).Status);
+        var numbered = await apps.SetFolderNameAsync(second.Id, "Raja Kumar_2", default, "number", ["Raja Kumar_2 2"]);
+        Assert.Equal("Raja Kumar_2 3", numbered.Value!.FolderName);
+        var replaced = await apps.SetFolderNameAsync(second.Id, "Raja Kumar_2", default, "replace");
+        Assert.Equal("Raja Kumar_2", replaced.Value!.FolderName);
+        Assert.Matches(@"^\d{4}-\d{2}-\d{2}_PRT_", (await apps.GetAsync(first.Id, default)).Value!.FolderName!);
+
         var reset = await apps.SetFolderNameAsync(first.Id, "", default);
         Assert.Matches(@"^\d{4}-\d{2}-\d{2}_PRT_[0-9a-f]{8}$", reset.Value!.FolderName!);   // the automatic name again
     }

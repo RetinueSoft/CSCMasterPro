@@ -148,24 +148,85 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
   /// The names the pictures were written under (a name is kept until the picture is removed).
   final Map<String, String> _onDiskStems = {};
 
+  /// A folder name as the server and the agent make it safe: letters (any language), digits, spaces, - and _.
+  static String _safeFolder(String name) => name.trim().split('').map((c) => RegExp(r'[\p{L}\p{N} _-]', unicode: true).hasMatch(c) ? c : '_').join().trim();
+
+  /// The name is already a folder: replace it, or keep both with a number added. null: cancel.
+  Future<String?> _askFolderTaken(String name, int files) => showDialog<String>(
+        context: context,
+        builder: (c) => AlertDialog(
+          icon: Icon(Icons.folder_copy_outlined, color: Theme.of(c).colorScheme.primary, size: 32),
+          title: Text('A folder named "$name" already exists'),
+          content: Text('${files > 0 ? 'It has $files file(s) on this PC. ' : ''}It may belong to another application. '
+              'Replace it: the existing folder and its files are deleted and this application takes the name. '
+              'Keep both: this application gets the name with a number added ($name 2, $name 3 ...).'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(c, null), child: const Text('Cancel')),
+            OutlinedButton(onPressed: () => Navigator.pop(c, 'number'), child: const Text('Keep both (add a number)')),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Theme.of(c).colorScheme.error),
+              onPressed: () => Navigator.pop(c, 'replace'),
+              child: const Text('Replace it'),
+            ),
+          ],
+        ),
+      );
+
   /// The operator gave this application's folder on the shop PC a name (one application, one folder): the folder
-  /// itself is renamed on the shop PC, with the pictures in it (no new folder, nothing left behind).
+  /// itself is renamed on the shop PC, with the pictures in it. When the name is already a folder (or another
+  /// application's), the operator chooses: replace it, or keep both with a number added.
   Future<void> _renameFolder() async {
-    final name = _folderName.text.trim();
+    final typed = _folderName.text.trim();
     final old = widget.application.folderName;
-    if (name.isEmpty || name == old) return;
+    if (typed.isEmpty || typed == old) return;
     final repo = ref.read(applicationRepositoryProvider);
+    final id = widget.application.id;
+    final wanted = _safeFolder(typed);
     try {
-      final updated = await repo.setFolderName(widget.application.id, name);
       final agent = await LocalAgent.find();
+      // 1. Is the name free? Another application may have it; or a folder of that name may be on this PC.
+      var taken = false;
+      var files = 0;
+      try {
+        await repo.setFolderName(id, typed, mode: 'check');
+      } on ApiException catch (e) {
+        if (e.statusCode != 409) rethrow;
+        taken = true;
+      }
+      final sameAsOld = old != null && wanted.toLowerCase() == old.toLowerCase();
+      final info = agent == null || sameAsOld ? null : await agent.folderInfo(wanted);
+      if (info != null && info.$1) {
+        taken = true;
+        files = info.$2;
+      }
+      String? mode;
+      if (taken) {
+        mode = await _askFolderTaken(wanted, files);
+        if (mode == null) {
+          if (mounted) _folderName.text = old ?? '';
+          return;
+        }
+      }
+      // 2. Set the name (with a number added when asked: it must be free on this PC too).
+      final exclude = <String>[];
+      Application updated;
+      for (var attempt = 0;; attempt++) {
+        updated = await repo.setFolderName(id, typed, mode: mode, exclude: exclude);
+        final target = updated.folderName;
+        if (mode != 'number' || agent == null || target == null || attempt >= 40) break;
+        final there = await agent.folderInfo(target);
+        if (there == null || !there.$1) break;
+        exclude.add(target);
+      }
+      // 3. Rename the folder on this PC.
       var moved = 'missing';
       if (agent != null && old != null && updated.folderName != null) {
-        final (result, error) = await agent.renameFolder(old, updated.folderName!);
+        final (result, error) = await agent.renameFolder(old, updated.folderName!, replace: mode == 'replace');
         moved = result;
         if (result == 'exists' || result == 'old' || result == 'error') {
-          // The folder could not be renamed on this PC: the name goes back, nothing is changed.
+          // The folder could not be renamed on this PC: the name goes back.
           final auto = RegExp(r'^\d{4}-\d{2}-\d{2}_PRT_[0-9a-f]{8}$').hasMatch(old);
-          await repo.setFolderName(widget.application.id, auto ? '' : old);
+          await repo.setFolderName(id, auto ? '' : old);
           if (mounted) {
             _folderName.text = old;
             showMessage(
@@ -184,7 +245,7 @@ class _PrintCardPanelState extends ConsumerState<PrintCardPanel> {
         _onDiskStems.clear();
       }
       widget.onChanged(updated);
-      _folderName.text = updated.folderName ?? name;
+      _folderName.text = updated.folderName ?? typed;
       await _syncFolder(folder: updated.folderName);
       if (mounted) showMessage(context, 'Folder renamed to ${updated.folderName}');
     } on ApiException catch (e) {

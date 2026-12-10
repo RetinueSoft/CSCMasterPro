@@ -524,8 +524,7 @@ public sealed partial class PortalRobotService
     /// What a text or date box shows on e-Sevai now (null when empty); a date as yyyy-MM-dd.
     private static async Task<string?> PortalValueAsync(IPage page, FormField f)
     {
-        var selector = f.Kind == FormFieldKind.Date ? $"[id='{f.Selector}InputDate'], [id='{f.Selector}']" : f.Selector;
-        var box = page.Locator(selector).First;
+        var box = f.Kind == FormFieldKind.Date ? await DateBoxAsync(page, f.Selector) : page.Locator(f.Selector).First;
         if (await box.CountAsync() == 0) return null;
         string text;
         try { text = (await box.InputValueAsync(new() { Timeout = 2000 })).Trim(); }
@@ -598,9 +597,10 @@ public sealed partial class PortalRobotService
     }
 
     /// What a field shows now: a box's text, or a list's chosen option.
-    private static async Task<string?> ShownValueAsync(IPage page, string selector)
+    private static Task<string?> ShownValueAsync(IPage page, string selector) => ShownValueAsync(page.Locator(selector).First);
+
+    private static async Task<string?> ShownValueAsync(ILocator el)
     {
-        var el = page.Locator(selector).First;
         var text = await el.EvaluateAsync<string>(
             "e => e.tagName === 'SELECT' ? (e.selectedIndex > 0 ? e.options[e.selectedIndex].text : '') : (e.value || '')");
         return string.IsNullOrWhiteSpace(text) ? null : text.Trim();
@@ -927,9 +927,15 @@ public sealed partial class PortalRobotService
         return true;
     }
 
-    /// Date picker (RichFaces calendar with a read-only box, id = calendar id + "InputDate"):
-    /// set through the calendar's own script when the page has it, else type into the box.
-    /// The value is checked afterwards. Profile dates are yyyy-MM-dd; the portal shows dd/MM/yyyy.
+    /// The box that holds a date: a RichFaces calendar's "...InputDate" input, else the element with
+    /// the id itself (GWT). Not one selector for both: RichFaces gives the id to a wrapper around the
+    /// input, which comes first on the page and has no value.
+    private static async Task<ILocator> DateBoxAsync(IPage page, string calendarId)
+    {
+        var input = page.Locator($"[id='{calendarId}InputDate']");
+        return await input.CountAsync() > 0 ? input.First : page.Locator($"[id='{calendarId}']").First;
+    }
+
     /// Puts a date (yyyy-MM-dd from the app) into the portal's date box: a RichFaces calendar is
     /// set through its own script; any other date box (e.g. GWT on the widow form) is typed like
     /// a person, in the field's DateFormat, and left with Tab so the portal reads it. True when the
@@ -947,7 +953,7 @@ public sealed partial class PortalRobotService
               return false;
             }
             """, new object[] { calendarId, date.Year, date.Month, date.Day });
-        var box = page.Locator($"[id='{calendarId}InputDate'], [id='{calendarId}']").First;
+        var box = await DateBoxAsync(page, calendarId);
         if (await box.CountAsync() == 0) return false;
         string[] formats = [.. new[] { format ?? "dd/MM/yyyy", "dd/MM/yyyy", "dd-MM-yyyy", "MMM d, yyyy", "d MMM yyyy", "dd-MMM-yyyy", "yyyy-MM-dd", "MM/dd/yyyy" }.Distinct()];
         bool Shows(string shown) =>

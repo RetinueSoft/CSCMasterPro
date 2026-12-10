@@ -55,7 +55,7 @@ public static class ApplicationEndpoints
             (await s.CompleteDocumentsAsync(id, http.User.UserId(), ct)).ToHttpResult());
         // The folder name on the shop PC (Print: one folder per application, named by the operator).
         group.MapPut("/{id:guid}/folder-name", async (Guid id, FolderNameRequest r, ApplicationService s, CancellationToken ct) =>
-            (await s.SetFolderNameAsync(id, r.Name, ct)).ToHttpResult());
+            (await s.SetFolderNameAsync(id, r.Name, ct, r.Mode, r.Exclude)).ToHttpResult());
         group.MapPut("/{id:guid}/mobile", async (Guid id, MobileRequest r, ApplicationService s, CancellationToken ct) =>
             (await s.SetMobileAsync(id, r.Mobile, ct)).ToHttpResult());
 
