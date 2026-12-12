@@ -66,29 +66,33 @@ class _TurnedCropPainter extends CustomPainter {
 
 /// A picture turned by any angle, filling its box (give the box the shape of [rotatedSize]).
 class RotatedPicture extends StatelessWidget {
-  const RotatedPicture({super.key, required this.image, required this.degrees, this.source});
+  const RotatedPicture({super.key, required this.image, required this.degrees, this.source, this.fill = Colors.white});
   final ui.Image image;
   final double degrees;
 
   /// Part of the image to show (pixels); the whole image when null.
   final Rect? source;
 
+  /// Painted behind the picture; transparent to let what is behind the widget show.
+  final Color fill;
+
   @override
-  Widget build(BuildContext context) => CustomPaint(painter: _RotatedPainter(image, degrees, source), size: Size.infinite);
+  Widget build(BuildContext context) => CustomPaint(painter: _RotatedPainter(image, degrees, source, fill), size: Size.infinite);
 }
 
 class _RotatedPainter extends CustomPainter {
-  _RotatedPainter(this.image, this.degrees, this.source);
+  _RotatedPainter(this.image, this.degrees, this.source, this.fill);
   final ui.Image image;
   final double degrees;
   final Rect? source;
+  final Color fill;
 
   @override
   void paint(Canvas canvas, Size size) {
     final src = source ?? Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble());
     final turned = rotatedSize(src.width, src.height, degrees);
     final scale = math.min(size.width / turned.width, size.height / turned.height);
-    canvas.drawRect(Offset.zero & size, Paint()..color = Colors.white);
+    canvas.drawRect(Offset.zero & size, Paint()..color = fill);
     canvas.save();
     canvas.translate(size.width / 2, size.height / 2);
     canvas.rotate(degrees * math.pi / 180);
@@ -98,7 +102,7 @@ class _RotatedPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_RotatedPainter old) => old.image != image || old.degrees != degrees || old.source != source;
+  bool shouldRepaint(_RotatedPainter old) => old.image != image || old.degrees != degrees || old.source != source || old.fill != fill;
 }
 
 /// Up and down arrows beside a straighten slider: one step (0.5°) at a time, finer than dragging.
