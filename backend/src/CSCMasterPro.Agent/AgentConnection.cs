@@ -32,6 +32,7 @@ public sealed class AgentConnection : IAsyncDisposable
         _hub.ServerTimeout = TimeSpan.FromMinutes(2);
 
         _hub.On<AgentPickRequest, AgentReading>("PickAndRead", ui.PickAndReadAsync);
+        _hub.On<AgentSaveRequest, string?>("Save", request => Task.FromResult(ui.Save(request)));
         _hub.On<AgentViewRequest>("View", ui.View);
         _hub.On<string>("Delete", ui.Delete);
         // The e-Sevai robot: one step per call, run here with this PC's Edge (docs/shop-agent.md).
@@ -117,6 +118,7 @@ public sealed class AgentConnection : IAsyncDisposable
 public interface IAgentUi
 {
     Task<AgentReading> PickAndReadAsync(AgentPickRequest request);
+    string? Save(AgentSaveRequest request);
     void View(AgentViewRequest request);
     void Delete(string path);
     AgentInfo SetFolder(string folder);

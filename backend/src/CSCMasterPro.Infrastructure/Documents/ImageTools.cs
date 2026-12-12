@@ -9,6 +9,30 @@ public static class ImageTools
     /// photos are upright. Returns null if the bytes are not an image.
     /// applyExif false: the pixels as stored (as the app's viewer shows them, since it
     /// ignores the EXIF rotation).
+    /// The longer side and JPEG quality of the copy the server keeps of an application upload (about
+    /// what a messaging app sends): still readable, and enough for e-Sevai's smaller limits.
+    public const int ServerCopySide = 1600;
+    public const int ServerCopyQuality = 75;
+
+    /// The copy the server keeps: a picture made smaller and compressed (turned upright); a PDF, or
+    /// anything that would not get smaller, as it is. The full picture is kept on the shop PC.
+    public static (byte[] Content, bool Jpeg) ServerCopy(byte[] content)
+    {
+        using var image = content is [0x25, 0x50, 0x44, 0x46, ..] ? null : Load(content);
+        if (image is null) return (content, false);
+        var scale = Math.Min(1.0, (double)ServerCopySide / Math.Max(image.Width, image.Height));
+        using var small = new SKBitmap(Math.Max(1, (int)Math.Round(image.Width * scale)), Math.Max(1, (int)Math.Round(image.Height * scale)));
+        using (var canvas = new SKCanvas(small))
+        {
+            canvas.Clear(SKColors.White);
+            using var paint = new SKPaint { FilterQuality = SKFilterQuality.High, IsAntialias = true };
+            canvas.DrawBitmap(image, new SKRect(0, 0, small.Width, small.Height), paint);
+        }
+        using var picture = SKImage.FromBitmap(small);
+        using var data = picture.Encode(SKEncodedImageFormat.Jpeg, ServerCopyQuality);
+        return data.Size < content.Length || HasExifTurn(content) ? (data.ToArray(), true) : (content, false);
+    }
+
     public static SKBitmap? Load(byte[] bytes, bool applyExif = true)
     {
         using var data = SKData.CreateCopy(bytes);

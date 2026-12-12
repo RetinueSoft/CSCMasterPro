@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import 'person_select_dialog.dart';
 import 'straighten.dart';
 
 /// The colour settings of a picture: brightness, contrast and saturation (0 = black and white).
@@ -34,7 +35,7 @@ class ColourFix {
   }
 }
 
-/// Opens a picture to edit: turn, straighten, crop and colour correction. Pops the edited picture (PNG bytes),
+/// Opens a picture to edit: turn, straighten, crop, colour correction and, for a photo, the background colour. Pops the edited picture (PNG bytes),
 /// or null when cancelled. Used for the pieces to print.
 class PieceEditDialog extends StatefulWidget {
   const PieceEditDialog({super.key, required this.bytes, required this.title, this.aspect});
@@ -56,6 +57,36 @@ class _PieceEditDialogState extends State<PieceEditDialog> {
   Offset? _drawFrom;
   ColourFix _fix = const ColourFix();
   bool _saving = false;
+
+  /// Photos: the colour behind the person (null: the picture as it is), what the operator selected, and
+  /// the person cut out by it.
+  Color? _background;
+  PersonSelection? _selection;
+  ui.Image? _person;
+
+  static const _backgrounds = {
+    'White': Color(0xFFFFFFFF),
+    'Light blue': Color(0xFFBFE0F5),
+    'Blue': Color(0xFF2F6FD0),
+    'Red': Color(0xFFC8102E),
+    'Grey': Color(0xFFD9D9D9),
+  };
+
+  /// Opens the select tool; the new colour is used once a selection is made.
+  Future<void> _select(Color colour) async {
+    final made = await showDialog<(PersonSelection, ui.Image)>(
+        context: context, builder: (_) => PersonSelectDialog(image: _image!, colour: colour, selection: _selection));
+    if (made == null || !mounted) return;
+    setState(() => (_selection = made.$1, _person = made.$2, _background = colour));
+  }
+
+  void _setBackground(Color? colour) {
+    if (colour != null && _person == null) {
+      _select(colour);
+    } else {
+      setState(() => _background = colour);
+    }
+  }
 
   double get _degrees => _turns * 90 + _angle;
 
@@ -150,13 +181,13 @@ class _PieceEditDialogState extends State<PieceEditDialog> {
       final cw = (_box.width * t.width).round().clamp(1, 8000), ch = (_box.height * t.height).round().clamp(1, 8000);
       final recorder = ui.PictureRecorder();
       final canvas = ui.Canvas(recorder);
-      canvas.drawRect(Rect.fromLTWH(0, 0, cw.toDouble(), ch.toDouble()), Paint()..color = Colors.white);
+      canvas.drawRect(Rect.fromLTWH(0, 0, cw.toDouble(), ch.toDouble()), Paint()..color = _background ?? Colors.white);
       canvas.translate(-_box.left * t.width, -_box.top * t.height);
       canvas.translate(t.width / 2, t.height / 2);
       canvas.rotate(_degrees * math.pi / 180);
       final paint = Paint()..filterQuality = FilterQuality.high;
       if (!_fix.isPlain) paint.colorFilter = ColorFilter.matrix(_fix.matrix);
-      canvas.drawImage(img, Offset(-img.width / 2, -img.height / 2), paint);
+      canvas.drawImage(_background == null ? img : _person!, Offset(-img.width / 2, -img.height / 2), paint);
       final out = await recorder.endRecording().toImage(cw, ch);
       final png = await out.toByteData(format: ui.ImageByteFormat.png);
       out.dispose();
@@ -167,10 +198,11 @@ class _PieceEditDialogState extends State<PieceEditDialog> {
   }
 
   /// A labelled slider as long as the tools panel allows.
-  Widget _slider(String label, double value, double min, double max, void Function(double) onChanged, {String? shown}) => Row(children: [
+  Widget _slider(String label, double value, double min, double max, void Function(double) onChanged, {String? shown, Widget? trailing}) => Row(children: [
         SizedBox(width: 84, child: Text(label, style: const TextStyle(fontSize: 13))),
         Expanded(child: Slider(value: value.clamp(min, max), min: min, max: max, onChanged: onChanged)),
         SizedBox(width: 48, child: Text(shown ?? value.toStringAsFixed(1), textAlign: TextAlign.end, style: const TextStyle(fontSize: 13))),
+        ?trailing,
       ]);
 
   /// The tools, on the right: turn, straighten, crop, colours.
@@ -182,8 +214,33 @@ class _PieceEditDialogState extends State<PieceEditDialog> {
           const Spacer(),
           TextButton(onPressed: _turns == 0 && _angle == 0 ? null : () => _rotate(0, 0), child: const Text('Original')),
         ]),
-        _slider('Straighten', _angle, -45, 45, (v) => _rotate(_turns, v), shown: '${_angle.toStringAsFixed(1)}°'),
+        _slider('Straighten', _angle, -45, 45, (v) => _rotate(_turns, v), shown: '${_angle.toStringAsFixed(1)}°',
+            trailing: StraightenSteps(angle: _angle, onChanged: (v) => _rotate(_turns, v))),
         const Divider(height: 28),
+        if (widget.aspect != null) ...[
+          Text('Background', style: Theme.of(context).textTheme.titleSmall),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, runSpacing: 4, children: [
+            ChoiceChip(label: const Text('As it is'), selected: _background == null, onSelected: (_) => _setBackground(null)),
+            for (final b in _backgrounds.entries)
+              ChoiceChip(
+                avatar: CircleAvatar(backgroundColor: b.value, radius: 9),
+                showCheckmark: false,
+                label: Text(b.key),
+                selected: _background == b.value,
+                onSelected: img == null ? null : (_) => _setBackground(b.value),
+              ),
+          ]),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: img == null ? null : () => _select(_background ?? Colors.white),
+              icon: const Icon(Icons.gesture, size: 18),
+              label: Text(_person == null ? 'Select the person' : 'Change selection'),
+            ),
+          ),
+          const Divider(height: 28),
+        ],
         Text('Crop', style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 4),
         Text(
@@ -242,8 +299,11 @@ class _PieceEditDialogState extends State<PieceEditDialog> {
                   ),
                 ),
               );
-          Widget picture = RotatedPicture(image: img, degrees: _degrees);
+          Widget picture = RotatedPicture(
+              image: _background == null ? img : _person!, degrees: _degrees, fill: _background == null ? Colors.white : Colors.transparent);
           if (!_fix.isPlain) picture = ColorFiltered(colorFilter: ColorFilter.matrix(_fix.matrix), child: picture);
+          // The new colour stays as chosen: colour correction changes the person only.
+          if (_background != null) picture = ColoredBox(color: _background!, child: picture);
           return Center(
             child: SizedBox(
               width: w,

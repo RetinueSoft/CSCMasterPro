@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../application/providers.dart';
 import '../../core_engine/models.dart';
 import '../../foundation/api_client.dart';
+import '../../foundation/image_compress.dart';
 import '../widgets/common.dart';
 import '../../foundation/local_store.dart';
 import '../../foundation/open_pdf.dart';
@@ -56,39 +57,60 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
   String _slotId(UploadSlot s) => '${s.documentKey}/${s.side}';
 
   Future<void> _upload(UploadSlot slot) async {
-    // Shop Agent connected: the file dialog opens on the shop PC and the image stays there.
-    final agent = await ref.read(agentStatusProvider.future).catchError((_) => AgentStatus(false, null, null, false, null));
-    if (agent.online) {
-      if (!mounted) return;
-      setState(() => _busy.add(_slotId(slot)));
-      showMessage(context, '${slot.name}: choose the file in the window that opened on ${agent.machineName ?? 'the shop PC'}.');
-      try {
-        final a = await ref.read(applicationRepositoryProvider).uploadViaAgent(widget.id, slot);
-        if (mounted) setState(() => _app = a);
-      } catch (e) {
-        if (mounted) showMessage(context, '${slot.name}: $e', error: true);
-      } finally {
-        if (mounted) setState(() => _busy.remove(_slotId(slot)));
-      }
-      return;
-    }
     final picked = await FilePicker.platform.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['jpg', 'jpeg', 'png', 'webp', 'pdf'],
       withData: true,
     );
     final file = picked?.files.firstOrNull;
-    if (file?.bytes == null) return;
+    if (file?.bytes == null || !mounted) return;
     setState(() => _busy.add(_slotId(slot)));
     try {
-      final a = await ref.read(applicationRepositoryProvider).upload(widget.id, slot, file!.name, file.bytes!);
-      if (mounted) setState(() => _app = a);
+      final agent = await LocalAgent.find();
+      final ready = await _prepare(agent, slot, file!.name, file.bytes!);
+      final a = await ref.read(applicationRepositoryProvider)
+          .upload(widget.id, slot, ready.name, ready.bytes, shopPcPath: ready.path);
+      if (!mounted) return;
+      setState(() => _app = a);
+      if (ready.path == null) showMessage(context, _notKept(agent), error: true);
     } catch (e) {
       if (mounted) showMessage(context, '${slot.name}: $e', error: true);
     } finally {
       if (mounted) setState(() => _busy.remove(_slotId(slot)));
     }
   }
+
+  /// One upload made ready, both at once: the full file saved in this PC's agent folder (as Print
+  /// does), and the compressed one the server gets (a PDF or a small picture goes as it is).
+  Future<({String name, Uint8List bytes, String? path})> _prepare(
+      LocalAgent? agent, UploadSlot slot, String name, Uint8List full) async {
+    final folder = _app?.folderName;
+    final side = switch (slot.side) { 'Front' => '-front', 'Back' => '-back', _ => '' };
+    Future<String?> keep() async =>
+        agent == null || folder == null ? null : agent.keepUpload(folder, '${slot.documentKey}$side', full);
+    Future<(String, Uint8List)> small() async {
+      if (name.toLowerCase().endsWith('.pdf') || full.length <= _serverBytes) return (name, full);
+      try {
+        final made = await compressToTarget(full, _serverBytes);
+        final dot = name.lastIndexOf('.');
+        return ('${dot > 0 ? name.substring(0, dot) : name}.jpg', made.bytes);
+      } catch (_) {
+        return (name, full); // not a picture the browser can open: the server says why
+      }
+    }
+
+    final (path, (sentName, sent)) = await (keep(), small()).wait;
+    return (name: sentName, bytes: sent, path: path);
+  }
+
+  /// About the size sent to the server, which keeps a still smaller copy after reading it.
+  static const _serverBytes = 600 * 1024;
+
+  String _notKept(LocalAgent? agent) => agent == null
+      ? 'Uploaded, but not saved in a folder on this PC (no Shop Agent running here). It is copied to a shop PC when one connects.'
+      : !agent.keepsUploads
+          ? 'Uploaded, but not saved on this PC: install the newest Shop Agent here (Config > Storage).'
+          : "Uploaded, but it could not be saved in the agent's folder on this PC.";
 
   /// Deletes this application after two confirmations: first what is deleted, then typing DELETE.
   Future<void> _delete(Application a) async {
@@ -220,7 +242,8 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
   }
 
   /// A scanned A4 page with several proofs: the app finds the cards, the operator checks the
-  /// boxes and says what each piece is, and each piece is saved in its document.
+  /// boxes and says what each piece is, and each piece is saved in its document: the full piece
+  /// in this PC's agent folder, a compressed one on the server (as Print works).
   Future<void> _splitPage(Application a) async {
     final picked = await FilePicker.platform.pickFiles(type: FileType.custom, allowedExtensions: ['jpg', 'jpeg', 'png', 'webp'], withData: true);
     final file = picked?.files.firstOrNull;
@@ -242,10 +265,26 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
       );
       if (pieces == null || pieces.isEmpty || !mounted) return;
       setState(() => _busy.add('split'));
-      final updated = await repo.splitScanPage(a.id, file.name, file.bytes!, [for (final p in pieces) p.toJson()]);
+      if ({for (final p in pieces) '${p.slot!.documentKey}|${p.slot!.side}'}.length < pieces.length) {
+        showMessage(context, 'Two pieces are set to the same document. Give each piece its own.', error: true);
+        return;
+      }
+      final full = await repo.cutScanPieces(a.id, file.name, file.bytes!, [for (final p in pieces) p.toJson()]);
+      final agent = await LocalAgent.find();
+      final ready = await [
+        for (var i = 0; i < pieces.length; i++)
+          _prepare(agent, pieces[i].slot!, '${pieces[i].slot!.documentKey}.jpg', full[i]),
+      ].wait;
+      // One after another: each upload updates the same application.
+      for (var i = 0; i < pieces.length; i++) {
+        final updated = await repo.upload(a.id, pieces[i].slot!, ready[i].name, ready[i].bytes, shopPcPath: ready[i].path);
+        if (!mounted) return;
+        setState(() => _app = updated);
+      }
       if (!mounted) return;
-      setState(() => _app = updated);
-      showMessage(context, '${pieces.length} piece(s) saved. Check each one with Check & correct.');
+      final missed = ready.any((r) => r.path == null);
+      showMessage(context, missed ? _notKept(agent) : '${pieces.length} piece(s) saved. Check each one with Check & correct.',
+          error: missed);
     } on ApiException catch (e) {
       if (mounted) showMessage(context, e.message, error: true);
     } finally {
@@ -408,13 +447,13 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
                   Text(a.mobile == null ? 'Mobile: not given yet' : 'Mobile: ${a.mobile}', style: theme.textTheme.bodyMedium),
                   TextButton(onPressed: () => _editMobile(a), child: Text(a.mobile == null ? 'Add' : 'Change')),
                 ]),
-                if (a.folderPath != null) ...[
+                for (final folder in a.shopPcFolders) ...[
                   const SizedBox(height: 4),
                   Row(children: [
                     const Icon(Icons.folder_outlined, size: 16),
                     const SizedBox(width: 4),
                     Flexible(
-                      child: SelectableText('Images saved in ${a.folderPath}',
+                      child: SelectableText('Images saved in ${folder.path}${folder.pc == null ? '' : '  (on ${folder.pc})'}',
                           style: theme.textTheme.bodySmall),
                     ),
                     IconButton(
@@ -423,12 +462,14 @@ class _ApplicationScreenState extends ConsumerState<ApplicationScreen> {
                       visualDensity: VisualDensity.compact,
                       icon: const Icon(Icons.copy),
                       onPressed: () {
-                        Clipboard.setData(ClipboardData(text: a.folderPath!));
-                        showMessage(context, 'Folder path copied. Paste it in File Explorer.');
+                        Clipboard.setData(ClipboardData(text: folder.path));
+                        showMessage(context, 'Folder path copied. Paste it in File Explorer on that PC.');
                       },
                     ),
                   ]),
                 ],
+                if (a.shopPcFolders.isEmpty && a.slots.any((s) => s.upload != null))
+                  Text('Not saved on a shop PC yet: start the Shop Agent there.', style: theme.textTheme.bodySmall),
               ]),
             ),
             const SizedBox(width: 16),

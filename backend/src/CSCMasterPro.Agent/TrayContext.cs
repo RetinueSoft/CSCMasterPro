@@ -112,6 +112,12 @@ public sealed class TrayContext : ApplicationContext, IAgentUi
         }
     }
 
+    public string? Save(AgentSaveRequest request)
+    {
+        try { return _store.Save(request); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
     public void View(AgentViewRequest request) => _ui.BeginInvoke(() =>
     {
         if (!_store.IsInside(request.Path) || !File.Exists(request.Path))

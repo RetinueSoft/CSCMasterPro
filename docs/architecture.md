@@ -79,6 +79,8 @@ Possible later: PaddleOCR (ONNX) if Tesseract is not good enough on Tamil text.
 - If the full number is needed for a form, keep it in a separate encrypted column
   (data-protection key on the shop PC), show it only on the fill action, and log each
   use.
+- Application uploads: the full picture in the Shop Agent's folder on a shop PC, a compressed
+  copy on the server (docs/shop-agent.md).
 - Original ID images are encrypted at rest and can be deleted per customer
   (retention setting, default 90 days after the last job).
 - Application uploads also get a plain copy (shop's choice, 2026-12-05) in one folder per

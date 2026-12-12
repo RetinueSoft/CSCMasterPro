@@ -3,7 +3,7 @@ using CSCMasterPro.Domain.Dtos;
 namespace CSCMasterPro.Agent;
 
 /// Shows one application image on this PC: turn, zoom, and Read again (the new details go
-/// to the server; the browser shows them after a refresh). The image never leaves the PC.
+/// to the server; the browser shows them after a refresh). The full picture stays on this PC.
 public sealed class ViewerForm : Form
 {
     private readonly AgentViewRequest _request;

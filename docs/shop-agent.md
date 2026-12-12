@@ -6,9 +6,11 @@ open port or web server. The server sends it work over that connection.
 
 What it does on the shop PC:
 
-- **Upload**: when the operator clicks Upload in the web app, the agent opens the Windows
-  "Open" dialog. It copies the picked file into its folder, reads it there (Aadhaar QR + OCR)
-  and sends only the **path and the details read** to the server. The image never leaves the PC.
+- **Upload and Split a scanned page** (as Print works): the file is picked in the browser. The browser saves the
+  full picture (or PDF) in this PC's agent folder (`POST http://127.0.0.1:47821/save`) and sends a compressed one to
+  the server, which reads it (QR + OCR) and keeps a smaller copy (longer side 1600 px, JPEG 75). No agent running
+  on that PC: the upload still works, and the server's copy is sent to a connected PC within about half a minute
+  (`ShopCopyWorker`). Needs agent 0.2.6. Print pictures are saved in the folder and are not kept on the server.
 - **Folder**: `{images folder}/{2026-12-05_REV-101_3f2a9c1d}/aadhaar-front.jpg`. The folder is
   set on Config > Storage in the web app, or in the agent's Settings.
 - **View**: Check & correct > *Open on this PC* shows the image in the agent's window
@@ -17,7 +19,8 @@ What it does on the shop PC:
 
 - **e-Sevai robot**: the robot that logs in to e-Sevai and fills its pages runs here (next section).
 
-Copying the images to the server after processing is planned later.
+The server removes its copy after `Storage:RetentionDays` (90); the record and the file on the shop PC stay.
+(The server's plain copy in its applications folder is not removed by retention.)
 
 ## The e-Sevai robot
 
@@ -39,9 +42,11 @@ as before and answers with the result (status, form fields, messages, CAN rows).
 agent's connection (TLS on the VPS). The agent keeps it in memory only, to retype it after a wrong CAPTCHA; it
 is never written to the PC and no endpoint returns it.
 
-**Pictures.** ID images stay on the shop PC. The pictures that pass through the server are only:
+**Pictures.** The server keeps a compressed copy of each application upload (above), and the e-Sevai upload
+and its preview are made from that copy. Other pictures passing through the server are:
 the **CAPTCHA picture**, **e-Sevai screenshots** (See e-Sevai screen), the **payment result / receipt
-picture** and e-Sevai's **self-declaration** download, all shown in the app. For document upload the server sends
+picture** and e-Sevai's **self-declaration** download, all shown in the app. For a document the server has no
+copy of (uploaded with an agent before 0.2.6, or the copy expired) it sends
 only the e-Sevai document name, number and the **path** of each image the agent keeps; the agent joins, shrinks
 and crops them on the PC (`PortalDocumentService.Prepare`) and uploads from there, and only reads files
 inside its images folder. "Check picture" for such documents opens the prepared picture in the agent's

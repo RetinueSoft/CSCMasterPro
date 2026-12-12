@@ -405,11 +405,12 @@ class UploadSlot {
 
 class Application {
   Application(this.id, this.serviceKey, this.serviceCode, this.serviceName, this.status, this.slots, this.requiredSlots,
-      this.requiredUploaded, this.aadhaarMasked, this.fullAadhaarKnown, this.canNumber, this.folderPath, this.hasPortalForm,
+      this.requiredUploaded, this.aadhaarMasked, this.fullAadhaarKnown, this.canNumber, this.shopPcFolders, this.hasPortalForm,
       [this.documentsCompleted = false, this.alreadyApplied = false, this.portalStage = 'None', this.mobile, this.folderName]);
   factory Application.fromJson(Map<String, dynamic> j) => Application(j['id'], j['serviceKey'], j['serviceCode'],
       j['serviceName'], j['status'], [for (final s in j['slots']) UploadSlot.fromJson(s)], j['requiredSlots'],
-      j['requiredUploaded'], j['aadhaarMasked'], j['fullAadhaarKnown'] ?? false, j['canNumber'], j['folderPath'], j['hasPortalForm'] ?? false,
+      j['requiredUploaded'], j['aadhaarMasked'], j['fullAadhaarKnown'] ?? false, j['canNumber'],
+      [for (final f in j['shopPcFolders'] ?? []) (path: f['path'] as String, pc: f['pc'] as String?)], j['hasPortalForm'] ?? false,
       j['documentsCompleted'] ?? false, j['alreadyApplied'] ?? false, j['portalStage'] ?? 'None', j['mobile'], j['folderName']);
   /// The application's folder name ("2026-12-05_PRT_3f2a9c1d"): the same on the server and in the Shop Agent's folder.
   final String? folderName;
@@ -429,8 +430,8 @@ class Application {
   /// The CAN picked in the CAN step.
   final String? canNumber;
 
-  /// Folder on this PC with plain copies of the uploads (one per application).
-  final String? folderPath;
+  /// Where shop PCs keep the full pictures of the uploads, with the PC's name.
+  final List<({String path, String? pc})> shopPcFolders;
 
   /// The robot can fill this service's application form on the portal (after the CAN).
   final bool hasPortalForm;

@@ -102,6 +102,7 @@ else
     builder.Services.AddScoped<IRobotTransport, HubRobotTransport>();
 builder.Services.AddSingleton<IRexlBridge, FakeRexlBridge>();
 builder.Services.AddHostedService<RetentionWorker>();
+builder.Services.AddHostedService<ShopCopyWorker>();   // uploads not yet on a shop PC are sent to one
 
 var jwtKey = builder.Configuration["Jwt:Key"] ?? throw new InvalidOperationException("Jwt:Key is not configured.");
 // A server must have its own key (Jwt__Key, docs/deploy-vps.md), never the placeholder from appsettings.json.

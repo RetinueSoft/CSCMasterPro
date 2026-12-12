@@ -37,10 +37,32 @@ class TokenStorage {
 /// The Shop Agent running on this PC, found at http://127.0.0.1:47821..47825/whoami (answers only this PC's
 /// browser, and only the server's own page). null when none runs here (not a shop PC, or the agent is closed).
 class LocalAgent {
-  LocalAgent(this.id, this.label, [this.port = 47821]);
+  LocalAgent(this.id, this.label, [this.port = 47821, this.version = '']);
   final String id;
   final String label;
   final int port;
+  final String version;
+
+  /// Agent 0.2.6 and later keeps application uploads sent by this browser (and says where).
+  bool get keepsUploads {
+    final v = [for (final p in version.split('.')) int.tryParse(p) ?? 0, 0, 0, 0];
+    return v[0] * 1000000 + v[1] * 1000 + v[2] >= 2006;
+  }
+
+  /// Saves the full picture or PDF of an upload in the application's [folder] on this PC: its path
+  /// there, or null (older agent, or it could not be written).
+  Future<String?> keepUpload(String folder, String file, Uint8List bytes) async {
+    if (!keepsUploads) return null;
+    try {
+      final r = await Dio().post('http://127.0.0.1:$port/save',
+          queryParameters: {'folder': folder, 'file': file},
+          data: bytes,
+          options: Options(contentType: 'application/octet-stream', sendTimeout: const Duration(seconds: 30)));
+      return r.data is Map ? r.data['path'] as String? : null;
+    } catch (_) {
+      return null;
+    }
+  }
 
   static LocalAgent? _found;
   static DateTime _lastTry = DateTime.fromMillisecondsSinceEpoch(0);
@@ -107,7 +129,7 @@ class LocalAgent {
       try {
         final r = await probe.get('http://127.0.0.1:$port/whoami');
         if (r.data is Map && r.data['agentId'] != null) {
-          return _found = LocalAgent(r.data['agentId'] as String, (r.data['label'] ?? '') as String, port);
+          return _found = LocalAgent(r.data['agentId'] as String, (r.data['label'] ?? '') as String, port, (r.data['version'] ?? '') as String);
         }
       } catch (_) {/* nothing on this port */}
     }

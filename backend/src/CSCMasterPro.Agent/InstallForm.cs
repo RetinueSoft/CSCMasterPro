@@ -58,7 +58,7 @@ public sealed class InstallForm : Form
             : "Paste the installer key from the web app: Config > Storage > Create agent key (admin). " +
               "It holds the server address and the key, e.g. https://1.2.3.4:8088#Ab3…");
         Note("The agent starts with Windows and runs in the tray (next to the clock). " +
-             "Application images stay on this PC; the folder is chosen later on Config > Storage.");
+             "Application pictures are kept on this PC; the folder is chosen later on Config > Storage.");
         table.Controls.Add(new Label());
         table.Controls.Add(_error);
         var buttons = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill };

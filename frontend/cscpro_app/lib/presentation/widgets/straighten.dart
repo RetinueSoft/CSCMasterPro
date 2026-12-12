@@ -66,29 +66,33 @@ class _TurnedCropPainter extends CustomPainter {
 
 /// A picture turned by any angle, filling its box (give the box the shape of [rotatedSize]).
 class RotatedPicture extends StatelessWidget {
-  const RotatedPicture({super.key, required this.image, required this.degrees, this.source});
+  const RotatedPicture({super.key, required this.image, required this.degrees, this.source, this.fill = Colors.white});
   final ui.Image image;
   final double degrees;
 
   /// Part of the image to show (pixels); the whole image when null.
   final Rect? source;
 
+  /// Painted behind the picture; transparent to let what is behind the widget show.
+  final Color fill;
+
   @override
-  Widget build(BuildContext context) => CustomPaint(painter: _RotatedPainter(image, degrees, source), size: Size.infinite);
+  Widget build(BuildContext context) => CustomPaint(painter: _RotatedPainter(image, degrees, source, fill), size: Size.infinite);
 }
 
 class _RotatedPainter extends CustomPainter {
-  _RotatedPainter(this.image, this.degrees, this.source);
+  _RotatedPainter(this.image, this.degrees, this.source, this.fill);
   final ui.Image image;
   final double degrees;
   final Rect? source;
+  final Color fill;
 
   @override
   void paint(Canvas canvas, Size size) {
     final src = source ?? Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble());
     final turned = rotatedSize(src.width, src.height, degrees);
     final scale = math.min(size.width / turned.width, size.height / turned.height);
-    canvas.drawRect(Offset.zero & size, Paint()..color = Colors.white);
+    canvas.drawRect(Offset.zero & size, Paint()..color = fill);
     canvas.save();
     canvas.translate(size.width / 2, size.height / 2);
     canvas.rotate(degrees * math.pi / 180);
@@ -98,7 +102,31 @@ class _RotatedPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_RotatedPainter old) => old.image != image || old.degrees != degrees || old.source != source;
+  bool shouldRepaint(_RotatedPainter old) => old.image != image || old.degrees != degrees || old.source != source || old.fill != fill;
+}
+
+/// Up and down arrows beside a straighten slider: one step (0.5°) at a time, finer than dragging.
+class StraightenSteps extends StatelessWidget {
+  const StraightenSteps({super.key, required this.angle, required this.onChanged});
+  final double angle; // degrees more, either way
+  final void Function(double angle) onChanged;
+
+  Widget _step(IconData icon, String tooltip, double by) {
+    final next = (angle + by).clamp(-45.0, 45.0);
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: next == angle ? null : () => onChanged(next),
+        child: SizedBox(width: 28, height: 20, child: Icon(icon, size: 20)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(mainAxisSize: MainAxisSize.min, children: [
+        _step(Icons.keyboard_arrow_up, 'Straighten up 0.5° (clockwise)', 0.5),
+        _step(Icons.keyboard_arrow_down, 'Straighten down 0.5° (anticlockwise)', -0.5),
+      ]);
 }
 
 /// Quarter turns, plus a slider to straighten a tilted picture by any angle (-45° to 45°).
@@ -155,6 +183,7 @@ class StraightenBar extends StatelessWidget {
         width: dense ? 40 : 48,
         child: Text('${angle.toStringAsFixed(1)}°', style: TextStyle(fontSize: dense ? 11 : 12)),
       ),
+      StraightenSteps(angle: angle, onChanged: (v) => onChanged(turns, v)),
       TextButton(
         onPressed: turns == 0 && angle == 0 ? null : () => onChanged(0, 0),
         style: dense ? TextButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 6)) : null,
